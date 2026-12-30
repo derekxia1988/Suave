@@ -50,7 +50,7 @@ within a week, and credit in the changelog if you want it.
   this project on GitHub is trusted.
 - **The install line runs a script from GitHub.** You can read
   [install.ps1](install.ps1) first, or download `suave.exe` and its checksum
-  from the [releases](https://github.com/VoxDroid/Suave/releases) by hand.
+  from the [releases](https://github.com/derekxia1988/Suave/releases) by hand.
 - **Suave hears the keyboard**, as every program that answers the Windows key
   has to. It acts on its own shortcuts and passes everything else on; no keys
   are written down or sent anywhere. The code is in

@@ -13,7 +13,7 @@ Read [DESIGN.md](DESIGN.md) first for the parts and the rules, and [CONTRIBUTING
 ## Build
 
 ```powershell
-git clone https://github.com/VoxDroid/Suave
+git clone https://github.com/derekxia1988/Suave
 cd Suave
 cargo build --release
 target\release\suave.exe

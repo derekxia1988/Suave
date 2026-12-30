@@ -3,7 +3,7 @@
 use std::fmt;
 
 /// Where the releases are. Every address that is asked first is built from this.
-pub const RELEASES: &str = "https://github.com/VoxDroid/Suave/releases";
+pub const RELEASES: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
 /// github.com and the hosts it sends a file of a release on to. No other is ever asked.
 const HOSTS: [&str; 3] = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"];
 
@@ -147,9 +147,14 @@ mod tests {
         }
     }
     #[test]
+    fn both_scripts_get_the_same_releases_as_the_updater() {
+        assert!(include_str!("../../install.ps1").contains(&format!("$releases = '{RELEASES}'")));
+        assert!(include_str!("../../uninstall.ps1").contains(&format!("$source = '{RELEASES}/latest/download'")));
+    }
+    #[test]
     fn only_the_known_hosts_and_only_by_https() {
-        let u = trusted("https://github.com/VoxDroid/Suave/releases/latest").unwrap();
-        assert_eq!((u.secure, u.host.as_str(), u.port, u.path.as_str()), (true, "github.com", 443, "/VoxDroid/Suave/releases/latest"));
+        let u = trusted(&format!("{RELEASES}/latest")).unwrap();
+        assert_eq!((u.secure, u.host.as_str(), u.port, u.path.as_str()), (true, "github.com", 443, "/derekxia1988/Suave/releases/latest"));
         assert_eq!(trusted("https://release-assets.githubusercontent.com/a/b?sig=x%3D&se=1").unwrap().path, "/a/b?sig=x%3D&se=1");
         assert_eq!(trusted("https://Objects.GitHubUserContent.com").unwrap().path, "/");
         for bad in [
@@ -181,15 +186,15 @@ mod tests {
     #[test]
     fn the_newest_is_read_from_where_github_sends_us() {
         let base = RELEASES;
-        assert_eq!(tag("https://github.com/VoxDroid/Suave/releases/tag/v0.2.0", base), Some(v("0.2.0")));
-        assert_eq!(tag("https://github.com/voxdroid/suave/releases/tag/v10.0.1", base), Some(v("10.0.1")));
+        assert_eq!(tag("https://github.com/derekxia1988/Suave/releases/tag/v0.2.0", base), Some(v("0.2.0")));
+        assert_eq!(tag("https://github.com/DerekXia1988/suave/releases/tag/v10.0.1", base), Some(v("10.0.1")));
         for bad in [
-            "https://github.com/Other/Suave/releases/tag/v9.9.9",
-            "https://evil.example/VoxDroid/Suave/releases/tag/v9.9.9",
-            "https://github.com/VoxDroid/Suave/releases",
-            "https://github.com/VoxDroid/Suave/releases/tag/0.2.0",
-            "https://github.com/VoxDroid/Suave/releases/tag/v0.2.0-beta",
-            "https://github.com/VoxDroid/Suave/releases/tag/v0.2.0/../x",
+            "https://github.com/VoxDroid/Suave/releases/tag/v9.9.9",
+            "https://evil.example/derekxia1988/Suave/releases/tag/v9.9.9",
+            "https://github.com/derekxia1988/Suave/releases",
+            "https://github.com/derekxia1988/Suave/releases/tag/0.2.0",
+            "https://github.com/derekxia1988/Suave/releases/tag/v0.2.0-beta",
+            "https://github.com/derekxia1988/Suave/releases/tag/v0.2.0/../x",
             "",
         ] {
             assert_eq!(tag(bad, base), None, "{bad}");

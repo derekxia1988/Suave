@@ -1,6 +1,6 @@
 # Suave: a new taskbar, Start menu and window switcher for Windows 11.
 #
-#   irm https://raw.githubusercontent.com/VoxDroid/Suave/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/derekxia1988/Suave/main/install.ps1 | iex
 #
 # Installs, updates or removes it, for you alone and without administrator rights.
 #
@@ -13,7 +13,7 @@
     # Windows PowerShell spends most of a download on drawing its progress.
     $ProgressPreference = 'SilentlyContinue'
 
-    $releases = 'https://github.com/VoxDroid/Suave/releases'
+    $releases = 'https://github.com/derekxia1988/Suave/releases'
     $here = Join-Path $env:LOCALAPPDATA 'Programs\Suave\suave.exe'
 
     function Say([string] $text = '', [string] $colour) {

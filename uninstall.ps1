@@ -1,6 +1,6 @@
 # Removes Suave and gives the taskbar and the Start menu of Windows back.
 #
-#   irm https://raw.githubusercontent.com/VoxDroid/Suave/main/uninstall.ps1 | iex
+#   irm https://raw.githubusercontent.com/derekxia1988/Suave/main/uninstall.ps1 | iex
 #
 # Your settings of Suave stay. "install.ps1" asks about them.
 
@@ -10,7 +10,7 @@
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
 
-    $source = 'https://github.com/VoxDroid/Suave/releases/latest/download'
+    $source = 'https://github.com/derekxia1988/Suave/releases/latest/download'
     $here = Join-Path $env:LOCALAPPDATA 'Programs\Suave\suave.exe'
 
     function Say([string] $text = '', [string] $colour) {

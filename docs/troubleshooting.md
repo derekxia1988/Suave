@@ -37,7 +37,7 @@ Try in this order.
    This line does it, which puts everything back from what it wrote down:
 
    ```powershell
-   irm https://raw.githubusercontent.com/VoxDroid/Suave/main/uninstall.ps1 | iex
+   irm https://raw.githubusercontent.com/derekxia1988/Suave/main/uninstall.ps1 | iex
    ```
 
 2. Sign out and in again, and run that line once more.

@@ -349,6 +349,6 @@ Suave writes these for itself. Leave them alone.
 | `snapbar` | The same for its bar of snap layouts |
 | `tabs` | The same for the tabs of browsers in the Alt+Tab of Windows |
 | `icons` | Notes about the icons of the notification area, for the next start |
-| `looked` | When the daily look last asked, and what it found |
+| `looked` | Which repository the daily check asked, when it asked and what it found |
 
 [Index](README.md) · Previous: [Guide](guide.md) · Next: [Shortcuts](shortcuts.md)

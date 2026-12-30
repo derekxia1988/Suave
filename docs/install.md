@@ -16,12 +16,28 @@ With several screens each gets its own bar and dock, also one that is plugged in
 which 3 to 6 MB are in use while nothing moves. While Suave updates itself, only the main screen keeps its bar in sight; on the others it is
 gone for a moment, and windows there move.
 
+## Install a local build
+
+From the [project folder](building.md), run these two lines to install this fork before its first release or to try your own changes.
+
+```powershell
+cargo build --locked --release --bin suave
+.\target\release\suave.exe --install
+```
+
+This uses the same [installation steps](#what---install-does) as the script. It replaces an existing copy and keeps your settings.
+The *About* page of each build checks the repository it came from. To switch from the original, use the command above or the
+install line below once this fork has a published release. If both versions have the same number, choose **U** to reinstall.
+
+The same executable can also [run without installing](#try-it-without-installing). Start it on its own for a preview or with
+`--whole` to take over the taskbar for just this session.
+
 ## The install line
 
 Open PowerShell and paste this. It asks before it changes anything.
 
 ```powershell
-irm https://raw.githubusercontent.com/VoxDroid/Suave/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/derekxia1988/Suave/main/install.ps1 | iex
 ```
 
 It fetches a script and runs it. To read it first, open [install.ps1](../install.ps1).
@@ -87,7 +103,7 @@ Set `SUAVE_DO` before the line, for a script of your own.
 
 ```powershell
 $env:SUAVE_DO = 'install'
-irm https://raw.githubusercontent.com/VoxDroid/Suave/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/derekxia1988/Suave/main/install.ps1 | iex
 ```
 
 | Value | What it does |
@@ -100,7 +116,7 @@ The variable stays set in that PowerShell window. Clear it with `Remove-Item Env
 
 ## Try it without installing
 
-Download `suave.exe` from the [releases](https://github.com/VoxDroid/Suave/releases) and start it. Windows warns you about a
+Download `suave.exe` from the [releases](https://github.com/derekxia1988/Suave/releases) and start it. Windows warns you about a
 program it does not know: choose *More info*, then *Run anyway*.
 
 It then runs beside the taskbar of Windows:
@@ -157,7 +173,7 @@ The updater never does this. By hand:
 1. Keep a copy of `%LOCALAPPDATA%\Suave\suave.toml`. An older version skips the lines it does not know, and when it next saves,
    they are gone.
 2. Download `suave.exe` and `suave.exe.sha256` of the older release from the
-   [releases](https://github.com/VoxDroid/Suave/releases).
+   [releases](https://github.com/derekxia1988/Suave/releases).
 3. [Check the file](#check-the-file-by-hand).
 4. Run it with `--install`, from the folder you saved it in:
 
@@ -171,7 +187,7 @@ Removing Suave gives the taskbar and the Start menu of Windows back. This line r
 list:
 
 ```powershell
-irm https://raw.githubusercontent.com/VoxDroid/Suave/main/uninstall.ps1 | iex
+irm https://raw.githubusercontent.com/derekxia1988/Suave/main/uninstall.ps1 | iex
 ```
 
 Or run the install line, press `R`, and answer whether to keep them.

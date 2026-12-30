@@ -5,16 +5,16 @@
 <p align="center"><b>4 MB</b> of memory in use at rest · <b>0.1 %</b> of one CPU core at rest · <b>180 fps</b> on a 180 Hz screen<br>No Electron. No web view. No account. No telemetry.</p>
 
 <p align="center">
-<a href="https://github.com/VoxDroid/Suave/releases/latest"><img src="https://img.shields.io/github/v/release/VoxDroid/Suave" alt="Newest release"></a>
-<a href="https://github.com/VoxDroid/Suave/releases"><img src="https://img.shields.io/github/downloads/VoxDroid/Suave/suave.exe?label=downloads" alt="Downloads of suave.exe, all versions"></a>
-<a href="https://github.com/VoxDroid/Suave/releases/latest"><img src="https://img.shields.io/github/downloads/VoxDroid/Suave/latest/suave.exe?label=newest%20version" alt="Downloads of suave.exe, newest version"></a>
-<a href="LICENSE"><img src="https://img.shields.io/github/license/VoxDroid/Suave" alt="Licence: GPL-3.0"></a>
-<a href="https://github.com/VoxDroid/Suave/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/VoxDroid/Suave/ci.yml?branch=main&amp;label=CI" alt="State of the checks"></a>
+<a href="https://github.com/derekxia1988/Suave/releases/latest"><img src="https://img.shields.io/github/v/release/derekxia1988/Suave" alt="Newest release"></a>
+<a href="https://github.com/derekxia1988/Suave/releases"><img src="https://img.shields.io/github/downloads/derekxia1988/Suave/suave.exe?label=downloads" alt="Downloads of suave.exe, all versions"></a>
+<a href="https://github.com/derekxia1988/Suave/releases/latest"><img src="https://img.shields.io/github/downloads/derekxia1988/Suave/latest/suave.exe?label=newest%20version" alt="Downloads of suave.exe, newest version"></a>
+<a href="LICENSE"><img src="https://img.shields.io/github/license/derekxia1988/Suave" alt="Licence: GPL-3.0"></a>
+<a href="https://github.com/derekxia1988/Suave/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/derekxia1988/Suave/ci.yml?branch=main&amp;label=CI" alt="State of the checks"></a>
 <img src="https://img.shields.io/badge/Windows-11-0078D4" alt="Windows 11">
 <img src="https://img.shields.io/badge/Rust-1.90%2B-B7410E" alt="Rust 1.90 or newer">
 </p>
 
-<p align="center"><a href="#install"><b>Install</b></a> · <a href="https://voxdroid.github.io/Suave/">See it move</a> · <a href="docs/README.md">Documentation</a> · <a href="https://github.com/VoxDroid/Suave/releases">Releases</a></p>
+<p align="center"><a href="#install"><b>Install</b></a> · <a href="https://voxdroid.github.io/Suave/">See it move</a> · <a href="docs/README.md">Documentation</a> · <a href="https://github.com/derekxia1988/Suave/releases">Releases</a></p>
 
 <p align="center"><img src="docs/images/open.webp" width="100%" alt="A bar of frosted glass grows into the home panel with music and a calendar, and flows back again"></p>
 
@@ -31,20 +31,24 @@
 
 ## Install
 
+This fork of [VoxDroid/Suave](https://github.com/VoxDroid/Suave) gets its updates from **derekxia1988/Suave**.
+The commands below need a published release here. To install a [local build](docs/install.md#install-a-local-build),
+run `.\target\release\suave.exe --install` from the project folder.
+
 Open PowerShell and paste this line. It shows what it will do, asks first, and needs no administrator rights.
 
 ```powershell
-irm https://raw.githubusercontent.com/VoxDroid/Suave/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/derekxia1988/Suave/main/install.ps1 | iex
 ```
 
 Suave then starts when you sign in, in place of the taskbar and Start menu of Windows. The same line updates it and keeps your settings,
 and so does *Settings*, *About*. **To remove it** and have Windows back as it was:
 
 ```powershell
-irm https://raw.githubusercontent.com/VoxDroid/Suave/main/uninstall.ps1 | iex
+irm https://raw.githubusercontent.com/derekxia1988/Suave/main/uninstall.ps1 | iex
 ```
 
-**Just want a look?** Download `suave.exe` from the [releases](https://github.com/VoxDroid/Suave/releases) and start it. It runs beside your
+**Just want a look?** Download `suave.exe` from the [releases](https://github.com/derekxia1988/Suave/releases) and start it. It runs beside your
 taskbar without installing anything, and <kbd>Alt</kbd>+<kbd>Space</kbd> opens its search. Windows warns you about a program it does not
 know: choose *More info*, then *Run anyway*. This line ends it, with the folder you saved it in:
 

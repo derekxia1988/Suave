@@ -3383,7 +3383,7 @@ impl Shell {
                 Page::Weather => "https://open-meteo.com",
                 Page::News => "ms-settings:notifications",
                 Page::Notes => "ms-settings:notifications",
-                Page::About => "https://github.com/VoxDroid/Suave",
+                Page::About => env!("CARGO_PKG_REPOSITORY"),
                 _ => "ms-settings:",
             }),
             Id::Paper(i) => {

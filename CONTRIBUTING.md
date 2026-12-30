@@ -30,7 +30,7 @@ You need Windows 11, [Rust](https://rustup.rs) 1.90 or newer and the C++ build
 tools of Visual Studio.
 
 ```powershell
-git clone https://github.com/VoxDroid/Suave
+git clone https://github.com/derekxia1988/Suave
 cd Suave
 cargo build --profile fast --features tour
 ```

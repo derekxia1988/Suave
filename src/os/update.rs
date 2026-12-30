@@ -226,16 +226,18 @@ pub fn look(src: &Source, have: Version) -> Result<Option<Release>, &'static str
 pub fn daily(src: &Source, noted: &Path, now: i64, have: Version) -> Option<Release> {
     let last = std::fs::read_to_string(noted).unwrap_or_default();
     let mut words = last.split_whitespace();
+    // Two builds can share their settings but look for releases in different repositories.
+    let here = words.next() == Some(src.releases.as_str());
     let when = words.next().and_then(|w| w.parse::<i64>().ok());
     // A time that is still to come was written by a clock that was wrong.
-    if when.is_some_and(|t| (t..t.saturating_add(DAY)).contains(&now)) {
+    if here && when.is_some_and(|t| (t..t.saturating_add(DAY)).contains(&now)) {
         let version = words.next().and_then(Version::read).filter(|v| *v > have)?;
         return Some(Release { version, notes: vec![] });
     }
     let found = look(src, have).ok()?;
     let version = found.as_ref().map_or(have, |r| r.version);
     if noted.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) {
-        let _ = std::fs::write(noted, format!("{now} {version}"));
+        let _ = std::fs::write(noted, format!("{} {now} {version}", src.releases));
     }
     found
 }
@@ -660,6 +662,16 @@ mod tests {
         assert!(look(&src, v("0.1.0")).is_err());
     }
     #[test]
+    fn a_daily_check_from_another_build_is_not_an_update() {
+        let (web, f) = (Web::new(), Folder::new());
+        web.release("0.2.0", EXE, &sum(EXE));
+        let (src, noted) = (web.source(&f.0), f.0.join("looked"));
+        for other in ["100 9.9.9", "https://github.com/Other/Suave/releases 100 9.9.9"] {
+            std::fs::write(&noted, other).unwrap();
+            assert_eq!(daily(&src, &noted, 101, v("0.1.0")).unwrap().version, v("0.2.0"));
+        }
+    }
+    #[test]
     fn the_look_of_the_day_is_one_a_day() {
         let (web, f) = (Web::new(), Folder::new());
         web.release("0.2.0", EXE, &sum(EXE));
@@ -914,7 +926,7 @@ mod tests {
         assert_eq!(found.map(|r| r.version), Some(v("0.2.0")));
         // A note that says no version says nothing is newer.
         let noted = f.0.join("looked");
-        std::fs::write(&noted, "100 soon").unwrap();
+        std::fs::write(&noted, format!("{} 100 soon", web.source(&f.0).releases)).unwrap();
         assert_eq!(daily(&web.source(&f.0), &noted, 101, v("0.1.0")), None);
     }
     #[test]

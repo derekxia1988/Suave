@@ -26,7 +26,7 @@ fn main() {
         ("LegalCopyright", "Copyright \u{a9} 2026 VoxDroid. Free software under the GNU GPL, version 3."),
         ("InternalName", "suave"),
         ("OriginalFilename", "suave.exe"),
-        ("Comments", "A liquid shell for Windows 11. https://github.com/VoxDroid/Suave"),
+        ("Comments", concat!("A liquid shell for Windows 11. ", env!("CARGO_PKG_REPOSITORY"))),
     ] {
         r.set(what, is);
     }
