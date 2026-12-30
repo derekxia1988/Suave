@@ -7,6 +7,7 @@ Each version has its own section. It becomes the text of its release, and Suave 
 - Change shortcuts in `keys.toml` and reload them from the shortcuts list.
 - Click the cross at the end of the bar to quit Suave and bring back the Windows taskbar.
 - The installer and the updater now get releases from derekxia1988/Suave.
+- After an update Suave checks again for missing notification icons and restores their click actions.
 
 ## 0.8.0
 

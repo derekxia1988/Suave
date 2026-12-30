@@ -80,6 +80,7 @@ const GATHER: u32 = 20;
 const TELL: usize = 1;
 const CHOSEN: usize = 2;
 const NOTE: usize = 3;
+const RECALL: usize = 4;
 
 /// A message about an icon, as it travels (NOTIFYICONDATAW with handles of 32 bits, whoever sends it).
 #[derive(Debug, Default, PartialEq)]
@@ -427,12 +428,24 @@ impl Tray {
         *asked = asked.saturating_sub(1);
         yes
     }
+    fn missing(&self, n: &Note) -> bool {
+        self.find(n.window, n.number, n.guid).is_none_or(|k| {
+            let e = &self.icons[k];
+            e.call == 0 && e.window == n.window && e.number == n.number
+        })
+    }
     fn restore(&mut self, n: &Note) {
-        if self.find(n.window, n.number, n.guid).is_none() {
-            if let Some(k) = self.add(n.window, n.number, n.guid) {
-                let e = &mut self.icons[k];
-                (e.call, e.version, e.bare) = (n.call, n.version, true);
+        if !self.missing(n) {
+            return;
+        }
+        if let Some(k) = self.find(n.window, n.number, n.guid).or_else(|| self.add(n.window, n.number, n.guid)) {
+            let e = &mut self.icons[k];
+            e.call = n.call;
+            if e.version == 0 {
+                e.version = n.version;
             }
+            e.bare = e.icon.picture.is_none();
+            self.stale = true;
         }
     }
     /// An icon has gone: stop listening to threads that have none any more.
@@ -498,7 +511,9 @@ fn run(post: Post<Vec<Icon>>) {
             post,
         });
     }
-    remember();
+    let mut notes = std::fs::read_to_string(Note::place()).unwrap_or_default().lines().take(MOST).filter_map(Note::read).collect::<Vec<_>>();
+    remember(&notes);
+    with(|t| notes.retain(|n| t.missing(n)));
     unsafe {
         let Ok(module) = GetModuleHandleW(None) else { return end() };
         for (name, f) in [(CLASS, proc as unsafe extern "system" fn(_, _, _, _) -> _), (CORNER, plain)] {
@@ -517,6 +532,10 @@ fn run(post: Post<Vec<Icon>>) {
             announce();
         }
         super::trace("programs asked for their icons");
+        // Explorer can be busy during the handover. Try missing notes once more before the first write.
+        if !notes.is_empty() {
+            SetTimer(Some(own), RECALL, 1000, None);
+        }
         // What we remember can be shown at once.
         soon();
         let watch = Watch::new();
@@ -531,6 +550,11 @@ fn run(post: Post<Vec<Icon>>) {
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
                 if m.message == WM_QUIT {
                     break 'on;
+                }
+                if m.message == WM_TIMER && m.wParam.0 == RECALL && m.hwnd == own {
+                    let _ = KillTimer(Some(own), RECALL);
+                    recall(std::mem::take(&mut notes));
+                    continue;
                 }
                 if m.message == WM_TIMER && m.wParam.0 == NOTE && m.hwnd == own {
                     let _ = KillTimer(Some(own), NOTE);
@@ -574,16 +598,35 @@ fn announce() {
     with(|t| t.icons.iter_mut().for_each(|e| e.asked += 1));
     let _ = unsafe { EnumWindows(Some(one), LPARAM(RegisterWindowMessageW(w!("TaskbarCreated")) as isize)) };
 }
-/// Take up again what an earlier one of ours has written down. Has to come before our window: it is Explorer that is asked.
-fn remember() {
-    let Ok(notes) = std::fs::read_to_string(Note::place()) else { return };
+/// Ask only windows whose icons are still missing. One window can have several icons.
+fn recall(mut notes: Vec<Note>) {
+    with(|t| notes.retain(|n| t.missing(n)));
+    if notes.is_empty() {
+        return;
+    }
+    remember(&notes);
+    notes.retain(|n| n.pid != 0 && pid(hwnd(n.window)) == n.pid);
+    notes.sort_unstable_by_key(|n| n.window);
+    notes.dedup_by_key(|n| n.window);
+    let created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+    for n in notes {
+        with(|t| t.icons.iter_mut().filter(|e| e.window == n.window).for_each(|e| e.asked += 1));
+        let _ = unsafe { SendNotifyMessageW(hwnd(n.window), created, WPARAM(0), LPARAM(0)) };
+    }
+    soon();
+}
+/// Ask Explorer before our window exists. Later, queries for missing icons go through our window to Explorer.
+fn remember(notes: &[Note]) {
+    if notes.is_empty() {
+        return;
+    }
     // Never wait for one that hangs. There are few that are still true, and each takes a fraction of a ms.
     let awake = |h: HWND| unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, HURRY, None) }.0 != 0;
     if explorer().is_some_and(awake) {
         let begun = std::time::Instant::now();
-        let known = notes.lines().take(MOST).filter_map(Note::read).take_while(|_| begun.elapsed().as_millis() < 500).filter(Note::holds);
+        let known = notes.iter().take_while(|_| begun.elapsed().as_millis() < 500).filter(|n| n.holds());
         for n in known {
-            with(|t| t.restore(&n));
+            with(|t| t.restore(n));
         }
     }
 }
@@ -1241,11 +1284,10 @@ mod tests {
         // A window of nobody.
         assert!(!Note { window: 0x7fff_fff0, number: 1, guid: None, pid: 4, call: 1, version: 0 }.holds());
     }
-    #[test]
-    fn an_answer_to_our_question_is_welcome_as_often_as_we_asked() {
+    fn empty_tray() -> Tray {
         let post: Post<Vec<Icon>> = std::sync::Arc::new(|_| ());
         let (ears, deaths, later) = (vec![], vec![], VecDeque::new());
-        let mut t = Tray {
+        Tray {
             thread: 0,
             own: 0,
             corner: 0,
@@ -1263,7 +1305,42 @@ mod tests {
             noting: false,
             patience: 0,
             post,
-        };
+        }
+    }
+    #[test]
+    fn only_missing_icons_are_tried_again_after_the_handover() {
+        let mut t = empty_tray();
+        let window = id(unsafe { GetDesktopWindow() });
+        let note = |number| Note { window, number, guid: None, pid: pid(hwnd(window)), call: 0x8001, version: 4 };
+        let mut notes = vec![note(1), note(2), note(3)];
+        // Explorer knew the first icon at startup. The second program answered the announcement itself.
+        t.restore(&notes[0]);
+        notes.retain(|n| t.missing(n));
+        assert_eq!(notes, [note(2), note(3)]);
+        t.take(&Notice { what: NIM_ADD.0, window, number: 2, flags: NIF_MESSAGE.0, call: 0x8002, ..Default::default() }, Reply::Is(1));
+        notes.retain(|n| t.missing(n));
+        assert_eq!(notes, [note(3)]);
+        t.restore(&notes[0]);
+        assert_eq!(t.icons.iter().map(|e| e.call).collect::<Vec<_>>(), [0x8001, 0x8002, 0x8001]);
+    }
+    #[test]
+    fn a_late_note_fills_in_a_missing_callback_but_never_replaces_a_live_one() {
+        let mut t = empty_tray();
+        let window = id(unsafe { GetDesktopWindow() });
+        let note = Note { window, number: 3, guid: None, pid: pid(hwnd(window)), call: 0x8001, version: 4 };
+        let mut change = Notice { what: NIM_MODIFY.0, window, number: 3, flags: NIF_TIP.0, tip: "Live".into(), ..Default::default() };
+        t.take(&change, Reply::Is(1));
+        t.restore(&note);
+        assert_eq!(t.icons.len(), 1);
+        assert_eq!((t.icons[0].call, t.icons[0].version, t.icons[0].icon.tip.as_str()), (0x8001, 4, "Live"));
+        (change.flags, change.call) = (NIF_MESSAGE.0, 0x8002);
+        t.take(&change, Reply::Is(1));
+        t.restore(&note);
+        assert_eq!(t.icons[0].call, 0x8002);
+    }
+    #[test]
+    fn an_answer_to_our_question_is_welcome_as_often_as_we_asked() {
+        let mut t = empty_tray();
         let window = id(unsafe { GetDesktopWindow() });
         let n = |what: NOTIFY_ICON_MESSAGE| Notice { what: what.0, window, number: 1, flags: NIF_MESSAGE.0, call: 9, ..Default::default() };
         // Unknown: it answers the announcement.
