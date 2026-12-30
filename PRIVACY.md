@@ -44,6 +44,8 @@ following is written to a file or sent anywhere, except where it says so.
 - **Keys.** To answer the Windows key and its other shortcuts, Suave hears the
   keyboard before other programs do. It looks for its own shortcuts and passes
   everything else on.
+- **Mouse wheel.** While you choose a window with Alt+Tab, Suave takes vertical
+  wheel turns anywhere on the screen. It passes other mouse input on.
 - **The place of bar and dock.** While a new version takes over, it shows a copy of
   that part of the screen for a few seconds and forgets it.
 - **Sound.** While music plays and the bars are shown, Suave listens to what your

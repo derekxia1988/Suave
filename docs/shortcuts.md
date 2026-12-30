@@ -113,6 +113,7 @@ While choosing a window:
 | Keys | What they do |
 |---|---|
 | <kbd>←</kbd> <kbd>→</kbd> | Step along |
+| Mouse wheel anywhere | Down for next, up for previous. Wrap around at either end |
 | <kbd>Del</kbd> or <kbd>W</kbd> | Close that window |
 | <kbd>Esc</kbd> | Change nothing |
 | <kbd>Alt</kbd> | Let go to switch to it |

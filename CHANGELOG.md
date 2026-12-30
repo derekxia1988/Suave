@@ -9,6 +9,7 @@ Each version has its own section. It becomes the text of its release, and Suave 
 - The installer and the updater now get releases from derekxia1988/Suave.
 - After an update Suave checks again for missing notification icons and restores their click actions.
 - The desktop dots and the plus on the bar are off by default. Win+Tab still shows all desktops.
+- Hold Alt after Alt+Tab and turn the wheel anywhere to cycle through windows. Let go of Alt to switch.
 
 ## 0.8.0
 

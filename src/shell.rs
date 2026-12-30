@@ -2673,7 +2673,7 @@ impl Shell {
                 // One click of a wheel is 120. Touchpads send many small pieces of it: some things follow each of them, others
                 // wait until they make a whole one.
                 let part = d as f32 / 120.0;
-                let clicks = self.wheel_clicks(d);
+                let clicks = os::keys::wheel_clicks(&mut self.wheel, d);
                 match self.under() {
                     Some(Id::Status(Page::Sound) | Id::Volume | Id::Mute) => self.volume_by(part * 0.04),
                     Some(Id::Month | Id::MonthOn | Id::MonthBack | Id::MonthName | Id::ToToday | Id::Day(_) | Id::Cell(_)) => self.diary_wheel(clicks),
@@ -3095,16 +3095,6 @@ impl Shell {
         if self.open == Some(Panel::Start) {
             self.start_key(k, ctrl, shift);
         }
-    }
-    /// The whole clicks that have come together with this piece of one.
-    pub(crate) fn wheel_clicks(&mut self, d: i32) -> i32 {
-        if self.wheel.signum() != d.signum() {
-            self.wheel = 0;
-        }
-        self.wheel += d;
-        let clicks = self.wheel / 120;
-        self.wheel -= clicks * 120;
-        clicks
     }
     pub(crate) fn start_key(&mut self, k: VIRTUAL_KEY, ctrl: bool, shift: bool) {
         // The keys are for the search again.

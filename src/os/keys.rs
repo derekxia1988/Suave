@@ -43,7 +43,7 @@ pub enum Key {
     /// Alt+Tab, pressed once or repeated while Alt is held; backwards with Shift.
     Next,
     Back,
-    /// Arrow keys while Alt+Tab is going on: across and down.
+    /// Arrows or wheel while Alt+Tab is going on: across and down.
     Step(i32, i32),
     /// Alt was released.
     Choose,
@@ -88,6 +88,17 @@ const BLANK: u16 = 0xE8;
 /// A held key repeats within a second at the slowest setting of Windows; after longer than this it was pressed anew.
 const REPEAT: u32 = 1200;
 
+/// Touchpads send pieces of a click. Forget the remainder when the direction changes.
+pub(crate) fn wheel_clicks(wheel: &mut i32, d: i32) -> i32 {
+    if wheel.signum() != d.signum() {
+        *wheel = 0;
+    }
+    *wheel += d;
+    let clicks = *wheel / 120;
+    *wheel %= 120;
+    clicks
+}
+
 /// What to do about one stroke.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Answer {
@@ -114,6 +125,8 @@ struct Machine {
     win: Option<bool>,
     /// Alt+Tab is going on.
     tabbing: bool,
+    /// Remainder after scrolling. A held Tab must not repeat over the choice made by the wheel.
+    wheel: Option<i32>,
     /// Win+Space went by: Windows shows its list of layouts until Win is let go.
     spaced: bool,
     /// The key that types "/" on the keyboard in use, and whether it takes Shift there. Zero: not asked, as on an American one.
@@ -138,6 +151,11 @@ impl Machine {
         let lost = self.tabbing && !held(ALT);
         self.tabbing &= !lost;
         lost.then_some(Key::Cancel)
+    }
+    fn scroll(&mut self, d: i32, held: &dyn Fn(u16) -> bool) -> Answer {
+        let lost = self.look(held);
+        let clicks = if self.tabbing { wheel_clicks(self.wheel.get_or_insert(0), d) } else { 0 };
+        Answer { keep: self.tabbing, post: [lost, (clicks != 0).then_some(Key::Step(-clicks, 0))], ..Default::default() }
     }
     /// `held`: does Windows think this key was down before this stroke? `game`: is a full-screen game in front?
     fn stroke(&mut self, vk: u16, up: bool, at: u32, held: &dyn Fn(u16) -> bool, game: &dyn Fn() -> bool) -> Answer {
@@ -210,7 +228,10 @@ impl Machine {
         let key = self.meaning(vk, held).filter(|k| matches!(k, Key::Next | Key::Back | Key::Step(..) | Key::Choose | Key::Cancel | Key::Close) || again || !game());
         if again {
             // Kept until it is released, even if Win is up by now: otherwise the S of Win+S would be typed into the search field.
-            let more = key.filter(|k| matches!(k, Key::Next | Key::Back | Key::Step(..) | Key::Louder | Key::Quieter | Key::Tile(Do::Grow(_))));
+            let more = key.filter(|k| match k {
+                Key::Next | Key::Back => self.wheel.is_none(),
+                _ => matches!(k, Key::Step(..) | Key::Louder | Key::Quieter | Key::Tile(Do::Grow(_))),
+            });
             return Answer { keep: true, post: [lost, more], ..Default::default() };
         }
         self.mark(vk, key.is_some());
@@ -222,7 +243,10 @@ impl Machine {
             return pass;
         };
         match key {
-            Key::Next | Key::Back => self.tabbing = true,
+            Key::Next | Key::Back => {
+                self.tabbing = true;
+                self.wheel = None;
+            }
             Key::Cancel => self.tabbing = false,
             _ => {}
         }
@@ -346,21 +370,30 @@ struct Live {
     machine: Machine,
     post: Post<Key>,
     hook: Option<HHOOK>,
+    mouse: Option<HHOOK>,
 }
 impl Live {
     /// Put the hook in (again). The new one comes first, so that there is no moment without.
     fn renew(&mut self) {
         let new = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), GetModuleHandleW(None).ok().map(Into::into), 0) }.ok();
         if new.is_some() {
-            self.off();
+            unhook(&mut self.hook);
             self.hook = new;
         }
     }
-    fn off(&mut self) {
-        if let Some(h) = self.hook.take() {
-            // Fails if Windows has thrown it out, which is why we may be here.
-            let _ = unsafe { UnhookWindowsHookEx(h) };
+    /// Only while choosing, also when the pointer is over another program.
+    fn watch_wheel(&mut self) {
+        if !self.machine.tabbing {
+            unhook(&mut self.mouse);
+        } else if self.mouse.is_none() && self.hook.is_some() {
+            self.mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), GetModuleHandleW(None).ok().map(Into::into), 0) }.ok();
         }
+    }
+}
+fn unhook(hook: &mut Option<HHOOK>) {
+    if let Some(h) = hook.take() {
+        // Fails if Windows has thrown it out, which is why we may be here.
+        let _ = unsafe { UnhookWindowsHookEx(h) };
     }
 }
 thread_local! {
@@ -368,7 +401,13 @@ thread_local! {
 }
 /// Windows calls back into this thread at odd moments; whoever comes while it is taken gets nothing instead of a panic.
 fn live<T>(f: impl FnOnce(&mut Live) -> T) -> Option<T> {
-    LIVE.with(|l| Some(f(l.try_borrow_mut().ok()?.as_mut()?)))
+    LIVE.with(|l| {
+        let mut slot = l.try_borrow_mut().ok()?;
+        let l = slot.as_mut()?;
+        let result = f(l);
+        l.watch_wheel();
+        Some(result)
+    })
 }
 
 fn held(vk: u16) -> bool {
@@ -446,6 +485,23 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     }
     unsafe { CallNextHookEx(None, code, w, l) }
 }
+unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 && w.0 == WM_MOUSEWHEEL as usize {
+        let m = unsafe { &*(l.0 as *const MSLLHOOKSTRUCT) };
+        #[cfg(test)]
+        if m.dwExtraInfo != TEST {
+            return unsafe { CallNextHookEx(None, code, w, l) };
+        }
+        let d = (m.mouseData >> 16) as i16 as i32;
+        if let Some((a, post)) = live(|l| (l.machine.scroll(d, &held), l.post.clone())) {
+            a.post.into_iter().flatten().for_each(|key| post(key));
+            if a.keep {
+                return LRESULT(1);
+            }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, w, l) }
+}
 /// Another window is in front, or another desktop (the lock screen, a question of UAC): moments at which a release may have been lost.
 unsafe extern "system" fn elsewhere(_: HWINEVENTHOOK, _: u32, h: HWND, _: i32, _: i32, _: u32, _: u32) {
     let mut name = [0u16; 64];
@@ -486,9 +542,10 @@ fn run() {
             let take = wish.take.clone();
             drop(wish);
             LIVE.with_borrow_mut(|l| {
-                let l = l.get_or_insert_with(|| Live { machine: Machine::default(), post: post.clone(), hook: None });
+                let l = l.get_or_insert_with(|| Live { machine: Machine::default(), post: post.clone(), hook: None, mouse: None });
                 l.post = post;
                 l.machine.set(take);
+                l.watch_wheel();
                 if l.hook.is_none() {
                     l.renew();
                 }
@@ -503,7 +560,8 @@ fn run() {
         msg.message = msg.message.max(1);
     }
     if let Some(mut l) = LIVE.take() {
-        l.off();
+        unhook(&mut l.mouse);
+        unhook(&mut l.hook);
     }
     for e in events.into_iter().filter(|e| !e.is_invalid()) {
         let _ = unsafe { UnhookWinEvent(e) };
@@ -755,6 +813,36 @@ pub(crate) mod tests {
         assert_eq!((d.opened.as_slice(), d.down.len()), (&[LALT][..], 0));
     }
     #[test]
+    fn the_wheel_belongs_to_the_switcher_until_alt_is_up_or_escape_is_pressed() {
+        let mut d = Desk::new(ALL);
+        let scroll = |d: &mut Desk, delta| {
+            let a = d.machine.scroll(delta, &|k| Desk::held(&d.down, k));
+            (a.keep, a.post.into_iter().flatten().next())
+        };
+        assert_eq!(d.keys(&[A]), []);
+        assert_eq!(scroll(&mut d, -120), (false, None));
+        assert_eq!(d.keys(&[T]), [Key::Next]);
+        assert_eq!(scroll(&mut d, -240), (true, Some(Key::Step(2, 0))));
+        assert_eq!(d.keys(&[T, T, -T]), []);
+        assert_eq!(d.keys(&[T, -T]), [Key::Next]);
+        assert_eq!(scroll(&mut d, 90), (true, None));
+        assert_eq!(scroll(&mut d, 30), (true, Some(Key::Step(-1, 0))));
+        assert_eq!(scroll(&mut d, 60), (true, None));
+        assert_eq!(scroll(&mut d, -90), (true, None));
+        assert_eq!(scroll(&mut d, -30), (true, Some(Key::Step(1, 0))));
+        assert_eq!(scroll(&mut d, -60), (true, None));
+        assert_eq!(d.keys(&[-A]), [Key::Choose]);
+        assert_eq!(scroll(&mut d, -120), (false, None));
+        assert_eq!(d.keys(&[A, T, -T]), [Key::Next]);
+        assert_eq!(scroll(&mut d, -60), (true, None));
+        assert_eq!(d.keys(&[ESC, -ESC]), [Key::Cancel]);
+        assert_eq!(scroll(&mut d, 120), (false, None));
+        assert_eq!(d.keys(&[T, -T]), [Key::Next]);
+        d.down.clear();
+        assert_eq!(scroll(&mut d, 120), (false, Some(Key::Cancel)));
+        assert_eq!(scroll(&mut d, 120), (false, None));
+    }
+    #[test]
     fn win_and_tab_show_all_desktops() {
         let mut d = Desk::new(Take { overview: true, ..ALL });
         // Held, it is still once; and the Start menu stays where it is.
@@ -963,7 +1051,7 @@ pub(crate) mod tests {
     fn as_the_thread(machine: Machine) -> Arc<Mutex<Vec<Key>>> {
         let got = Arc::new(Mutex::new(vec![]));
         let into = got.clone();
-        LIVE.set(Some(Live { machine, post: Arc::new(move |k| into.lock().unwrap().push(k)), hook: None }));
+        LIVE.set(Some(Live { machine, post: Arc::new(move |k| into.lock().unwrap().push(k)), hook: None, mouse: None }));
         got
     }
     fn hooked(code: i32, k: &KBDLLHOOKSTRUCT) -> isize {

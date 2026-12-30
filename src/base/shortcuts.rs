@@ -76,7 +76,7 @@ pub const SUAVE: &[Group] = &[
         ],
     ),
     everywhere("Switching windows", &[("Alt Tab", "Choose the next window"), ("Alt Shift Tab", "Choose the one before")]),
-    within(CHOOSING, &[("LeftRight", "Step along"), ("Del | W", "Close that window"), ("Esc", "Change nothing"), ("Alt", "Let go to switch to it")]),
+    within(CHOOSING, &[("LeftRight | Wheel", "Cycle through windows"), ("Del | W", "Close that window"), ("Esc", "Change nothing"), ("Alt", "Let go to switch to it")]),
     everywhere("Volume keys", &[("VolUp | VolDown", "Louder, quieter"), ("Mute", "Sound off and on")]),
     within(
         "With the mouse",

@@ -199,6 +199,7 @@ a path.
 - **Notifications** are read with the permission Windows asks for. Banners of Windows are switched off only while Suave shows its own.
 - **Keys**: a hook decides about each stroke in well under a millisecond. Modifiers are never kept from Windows. The list of shortcuts
   (`base/shortcuts`) is held to the hook by tests: a new key without a line fails them, and so does a line the hook would not answer.
+  During Alt+Tab the same thread listens for the mouse wheel. A full turn of one notch steps through the list like an arrow key.
 - **The guard** is the same program with one argument. It loads nothing but what it needs to sleep. Suave and the guard watch each other:
   the guard waits for the end of the process, Suave for a mutex the guard holds. Neither has started the other directly, so ending one
   with its whole tree leaves the other. When somebody quits from the bar, Suave returns the taskbar and tells the guard to go too.

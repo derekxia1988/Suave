@@ -1936,6 +1936,16 @@ impl Tour {
             Wait(600),
             Shot("25-switcher"),
             Check("two presses are two steps", |s| s.whole.switch.as_ref().is_some_and(|w| w.at == (s.month as usize + 1) % w.all.len())),
+            Check("one step back from the first window reaches the last", |s| {
+                let Some(w) = &mut s.whole.switch else { return false };
+                w.at = 0;
+                s.on_key(Key::Step(-1, 0));
+                s.whole.switch.as_ref().is_some_and(|w| w.at + 1 == w.all.len())
+            }),
+            Check("one step on goes around to the first", |s| {
+                s.on_key(Key::Step(1, 0));
+                s.whole.switch.as_ref().is_some_and(|w| w.at == 0)
+            }),
             Now(|s| {
                 s.month = 0;
                 s.on_key(Key::Cancel);
