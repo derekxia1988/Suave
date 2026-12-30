@@ -298,7 +298,10 @@ mod tests {
     #[test]
     fn a_city_is_found_by_its_letters() {
         let all = choices();
-        assert!(all.len() > 100 && all.iter().any(|c| c.key == "Tokyo Standard Time" && c.shown.contains("Tokyo")));
+        // Windows shows the city in its own language. The English name also comes from Asia/Tokyo.
+        assert!(all.len() > 100 && all.iter().any(|c| c.key == "Tokyo Standard Time" && !c.shown.is_empty()));
+        let tokyo = Choice { key: "Tokyo Standard Time".into(), shown: "(UTC+09:00) Osaka, Sapporo, Tokyo".into() };
+        assert_eq!(matching(&[tokyo], "sapp", 3)[0].1, "Sapporo");
         assert_eq!(matching(&all, "tok", 3)[0], ("Tokyo Standard Time".to_string(), "Tokyo".to_string()));
         assert_eq!(matching(&all, "Berlin", 3)[0].0, "W. Europe Standard Time");
         assert_eq!(matching(&all, "kolkata", 3)[0], ("India Standard Time".to_string(), "Kolkata".to_string()));

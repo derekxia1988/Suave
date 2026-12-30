@@ -371,7 +371,8 @@ fn usual(s: &Shell, name: &str) -> String {
 const NOBODY: isize = 0x7FF0_0000;
 fn opened(s: &mut Shell, n: isize, name: &str, title: &str) {
     let app = usual(s, name);
-    let w = Window { id: NOBODY + n, title: title.into(), exe: String::new(), app, screen: s.monitor.id, minimised: false, maximised: false };
+    // The owner falls back to the program name when Windows lists the app in another language.
+    let w = Window { id: NOBODY + n, title: title.into(), exe: name.into(), app, screen: s.monitor.id, minimised: false, maximised: false };
     s.wins.push(w);
 }
 /// A dock of made-up windows: two pinned apps with some, one with none, and two that are only open.

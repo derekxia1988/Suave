@@ -505,6 +505,7 @@ pub(super) fn shapes() -> Vec<Do> {
     }
     all.extend(closed());
     all.extend(begun("ends"));
+    all.push(Now(|s| small_screen(s, true)));
     // A page of the settings needs the room of the middle island. Its music goes with it, and stays away while nothing else moves.
     for (look, shot) in [((|s| s.set(Opt::Music, 3)) as fn(&mut Shell), "s-away-silk"), (|s| s.set(Opt::Music, 1), "s-away-bars")] {
         all.extend(vec![
@@ -532,6 +533,7 @@ pub(super) fn shapes() -> Vec<Do> {
             Wait(300),
         ]);
     }
+    all.push(Now(|s| small_screen(s, false)));
     // However round all is and however high the bar: the button of an open panel stays inside its island, with air all around it.
     let ends: [(fn(&mut Shell), &'static str); 4] =
         [(|s| ended(s, 1.25, 39.0), "s-end-1"), (|s| ended(s, 1.5, 56.0), "s-end-2"), (|s| ended(s, 0.6, 44.0), "s-end-3"), (|s| ended(s, 1.5, 36.0), "s-end-4")];
