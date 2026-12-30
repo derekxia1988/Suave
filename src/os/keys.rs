@@ -87,6 +87,8 @@ const RALT: u16 = VK_RMENU.0;
 const BLANK: u16 = 0xE8;
 /// A held key repeats within a second at the slowest setting of Windows; after longer than this it was pressed anew.
 const REPEAT: u32 = 1200;
+/// Leave the chosen window in sight even when the wheel spins freely.
+const WHEEL_MS: u32 = 120;
 
 /// Touchpads send pieces of a click. Forget the remainder when the direction changes.
 pub(crate) fn wheel_clicks(wheel: &mut i32, d: i32) -> i32 {
@@ -127,6 +129,7 @@ struct Machine {
     tabbing: bool,
     /// Remainder after scrolling. A held Tab must not repeat over the choice made by the wheel.
     wheel: Option<i32>,
+    wheel_at: Option<u32>,
     /// Win+Space went by: Windows shows its list of layouts until Win is let go.
     spaced: bool,
     /// The key that types "/" on the keyboard in use, and whether it takes Shift there. Zero: not asked, as on an American one.
@@ -152,10 +155,17 @@ impl Machine {
         self.tabbing &= !lost;
         lost.then_some(Key::Cancel)
     }
-    fn scroll(&mut self, d: i32, held: &dyn Fn(u16) -> bool) -> Answer {
+    fn scroll(&mut self, d: i32, at: u32, held: &dyn Fn(u16) -> bool) -> Answer {
         let lost = self.look(held);
-        let clicks = if self.tabbing { wheel_clicks(self.wheel.get_or_insert(0), d) } else { 0 };
-        Answer { keep: self.tabbing, post: [lost, (clicks != 0).then_some(Key::Step(-clicks, 0))], ..Default::default() }
+        let mut a = Answer { keep: self.tabbing, post: [lost, None], ..Default::default() };
+        if self.tabbing && self.wheel_at.is_none_or(|last| at.wrapping_sub(last) >= WHEEL_MS) {
+            let clicks = wheel_clicks(self.wheel.get_or_insert(0), d);
+            if clicks != 0 {
+                self.wheel_at = Some(at);
+                a.post[1] = Some(Key::Step(-clicks.signum(), 0));
+            }
+        }
+        a
     }
     /// `held`: does Windows think this key was down before this stroke? `game`: is a full-screen game in front?
     fn stroke(&mut self, vk: u16, up: bool, at: u32, held: &dyn Fn(u16) -> bool, game: &dyn Fn() -> bool) -> Answer {
@@ -244,6 +254,9 @@ impl Machine {
         };
         match key {
             Key::Next | Key::Back => {
+                if !self.tabbing {
+                    self.wheel_at = None;
+                }
                 self.tabbing = true;
                 self.wheel = None;
             }
@@ -493,7 +506,7 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             return unsafe { CallNextHookEx(None, code, w, l) };
         }
         let d = (m.mouseData >> 16) as i16 as i32;
-        if let Some((a, post)) = live(|l| (l.machine.scroll(d, &held), l.post.clone())) {
+        if let Some((a, post)) = live(|l| (l.machine.scroll(d, m.time, &held), l.post.clone())) {
             a.post.into_iter().flatten().for_each(|key| post(key));
             if a.keep {
                 return LRESULT(1);
@@ -816,13 +829,14 @@ pub(crate) mod tests {
     fn the_wheel_belongs_to_the_switcher_until_alt_is_up_or_escape_is_pressed() {
         let mut d = Desk::new(ALL);
         let scroll = |d: &mut Desk, delta| {
-            let a = d.machine.scroll(delta, &|k| Desk::held(&d.down, k));
+            d.now += WHEEL_MS;
+            let a = d.machine.scroll(delta, d.now, &|k| Desk::held(&d.down, k));
             (a.keep, a.post.into_iter().flatten().next())
         };
         assert_eq!(d.keys(&[A]), []);
         assert_eq!(scroll(&mut d, -120), (false, None));
         assert_eq!(d.keys(&[T]), [Key::Next]);
-        assert_eq!(scroll(&mut d, -240), (true, Some(Key::Step(2, 0))));
+        assert_eq!(scroll(&mut d, -240), (true, Some(Key::Step(1, 0))));
         assert_eq!(d.keys(&[T, T, -T]), []);
         assert_eq!(d.keys(&[T, -T]), [Key::Next]);
         assert_eq!(scroll(&mut d, 90), (true, None));
@@ -841,6 +855,22 @@ pub(crate) mod tests {
         d.down.clear();
         assert_eq!(scroll(&mut d, 120), (false, Some(Key::Cancel)));
         assert_eq!(scroll(&mut d, 120), (false, None));
+    }
+    #[test]
+    fn a_spinning_wheel_steps_once_per_interval_without_a_backlog() {
+        let mut d = Desk::new(ALL);
+        assert_eq!(d.keys(&[A, T, -T]), [Key::Next]);
+        let start = u32::MAX - 50;
+        for ms in 0..=3 * WHEEL_MS {
+            let a = d.machine.scroll(-1200, start.wrapping_add(ms), &|_| true);
+            assert!(a.keep);
+            assert_eq!(a.post, [None, (ms % WHEEL_MS == 0).then_some(Key::Step(1, 0))]);
+        }
+        let last = start.wrapping_add(3 * WHEEL_MS);
+        assert_eq!(d.machine.scroll(120, last + 1, &|_| true).post, [None, None]);
+        assert_eq!(d.machine.scroll(120, last + WHEEL_MS, &|_| true).post, [None, Some(Key::Step(-1, 0))]);
+        assert_eq!(d.keys(&[-A, A, T, -T]), [Key::Choose, Key::Next]);
+        assert_eq!(d.machine.scroll(-120, last + WHEEL_MS + 1, &|_| true).post, [None, Some(Key::Step(1, 0))]);
     }
     #[test]
     fn win_and_tab_show_all_desktops() {
