@@ -324,7 +324,7 @@ of the chosen one below.
 
 - <kbd>Tab</kbd> steps on, <kbd>Shift</kbd>+<kbd>Tab</kbd> back, as do the right and left arrows.
 - Keep <kbd>Alt</kbd> down and turn the wheel anywhere. Scroll down for the next window or up for the previous one. At either end the list wraps around.
-  The first step is immediate. A fast spin advances at most one window every 120 ms. Extra steps are discarded.
+  The first step is immediate. A fast spin advances at most one window every 30 ms. Extra steps are discarded.
 - <kbd>Del</kbd> or <kbd>W</kbd> closes the chosen window.
 - <kbd>Esc</kbd> changes nothing.
 - Let go of <kbd>Alt</kbd>, or click an icon, to switch.

@@ -88,7 +88,7 @@ const BLANK: u16 = 0xE8;
 /// A held key repeats within a second at the slowest setting of Windows; after longer than this it was pressed anew.
 const REPEAT: u32 = 1200;
 /// Leave the chosen window in sight even when the wheel spins freely.
-const WHEEL_MS: u32 = 120;
+pub(crate) const WHEEL_MS: u32 = 30;
 
 /// Touchpads send pieces of a click. Forget the remainder when the direction changes.
 pub(crate) fn wheel_clicks(wheel: &mut i32, d: i32) -> i32 {
@@ -158,9 +158,9 @@ impl Machine {
     fn scroll(&mut self, d: i32, at: u32, held: &dyn Fn(u16) -> bool) -> Answer {
         let lost = self.look(held);
         let mut a = Answer { keep: self.tabbing, post: [lost, None], ..Default::default() };
-        if self.tabbing && self.wheel_at.is_none_or(|last| at.wrapping_sub(last) >= WHEEL_MS) {
+        if self.tabbing {
             let clicks = wheel_clicks(self.wheel.get_or_insert(0), d);
-            if clicks != 0 {
+            if clicks != 0 && self.wheel_at.is_none_or(|last| at.wrapping_sub(last) >= WHEEL_MS) {
                 self.wheel_at = Some(at);
                 a.post[1] = Some(Key::Step(-clicks.signum(), 0));
             }
@@ -868,7 +868,8 @@ pub(crate) mod tests {
         }
         let last = start.wrapping_add(3 * WHEEL_MS);
         assert_eq!(d.machine.scroll(120, last + 1, &|_| true).post, [None, None]);
-        assert_eq!(d.machine.scroll(120, last + WHEEL_MS, &|_| true).post, [None, Some(Key::Step(-1, 0))]);
+        assert_eq!(d.machine.scroll(90, last + WHEEL_MS - 1, &|_| true).post, [None, None]);
+        assert_eq!(d.machine.scroll(30, last + WHEEL_MS, &|_| true).post, [None, Some(Key::Step(-1, 0))]);
         assert_eq!(d.keys(&[-A, A, T, -T]), [Key::Choose, Key::Next]);
         assert_eq!(d.machine.scroll(-120, last + WHEEL_MS + 1, &|_| true).post, [None, Some(Key::Step(1, 0))]);
     }

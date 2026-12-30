@@ -10,7 +10,7 @@ Each version has its own section. It becomes the text of its release, and Suave 
 - After an update Suave checks again for missing notification icons and restores their click actions.
 - The desktop dots and the plus on the bar are off by default. Win+Tab still shows all desktops.
 - Hold Alt after Alt+Tab and turn the wheel anywhere to cycle through windows. Let go of Alt to switch.
-- A fast spin of the wheel moves one window at a time, at most once every 120 ms.
+- A fast spin moves one window every 30 ms at most. At either end the highlight goes straight to the other end.
 
 ## 0.8.0
 

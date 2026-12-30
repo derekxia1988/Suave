@@ -1,6 +1,7 @@
 //! The icons of the notification area, notifications, and the switcher.
 use super::*;
 use crate::desk::peek::fit;
+use crate::motion::Spring;
 use crate::os::toast::Toast;
 use crate::shell::quick::*;
 use crate::whole::{NEWS, SWITCH_H};
@@ -9,6 +10,18 @@ use crate::whole::{NEWS, SWITCH_H};
 pub const TRAY: f32 = 28.0;
 const TILE: f32 = 56.0;
 pub const PER_ROW: usize = 6;
+const WHEEL_STEP: f32 = crate::os::keys::WHEEL_MS as f32 / 1000.0;
+/// Cover at least 90% of the distance before the next wheel step.
+const FOLLOW: f32 = 4.0 / WHEEL_STEP;
+
+/// Slide to a neighbour, but never sweep across the row when the choice wraps.
+fn highlight(s: &mut Spring, at: f32) {
+    if (s.goal - at).abs() > 1.0 {
+        s.set(at);
+    } else {
+        s.go(at);
+    }
+}
 
 /// "now", "5 min", "3 h", "2 d"
 fn ago(secs: i64) -> String {
@@ -216,7 +229,13 @@ impl Shell {
         self.part(p, 0, (0.0, -6.0));
         let b = self.over_bar_box(wide, self.switch_h());
         let left = b.cx() - cell * all.len() as f32 / 2.0;
-        let at_x = self.anim(&Id::Switch(usize::MAX), 0, at as f32 / 100.0, true) * 100.0;
+        let mark = self.anims.entry((Id::Switch(usize::MAX), 0)).or_insert_with(|| Spring::unit(at as f32, FOLLOW));
+        let changed = mark.goal != at as f32;
+        highlight(mark, at as f32);
+        let at_x = mark.x;
+        if changed {
+            self.touch();
+        }
         self.g.fill(rect(left + at_x * cell + 4.0, b.y + 16.0, cell - 8.0, cell - 8.0), cell * 0.27, t.held);
         for (k, w) in all.iter().enumerate() {
             let app = self.apps.owner(&w.app, &w.exe);
@@ -288,6 +307,21 @@ fn column(side: Side, x: f32, wide: f32, y: f32) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_highlight_keeps_up_with_the_wheel_and_wraps_at_both_ends() {
+        let mut mark = Spring::unit(0.0, FOLLOW);
+        for at in 1..=8 {
+            highlight(&mut mark, at as f32);
+            assert!(mark.moving());
+            mark.step(WHEEL_STEP);
+            assert!((mark.x - at as f32).abs() < 0.1);
+        }
+        for at in [0.0, 8.0] {
+            highlight(&mut mark, at);
+            assert_eq!(mark.x, at);
+            assert!(!mark.moving());
+        }
+    }
     #[test]
     fn a_click_on_an_icon_of_the_switcher_hits_it_on_every_side() {
         let (screen, cell) = ((1920.0, 1080.0), 92.0);
