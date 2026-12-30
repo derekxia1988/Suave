@@ -8,8 +8,37 @@ also behind the keyboard button of quick settings. On keyboards where `/` is not
 
 ![The sheet of all shortcuts](images/keys.webp)
 
-While Suave only runs beside the taskbar, its one key is <kbd>Alt</kbd>+<kbd>Space</kbd>. The Windows key, volume and switching
+While Suave only runs beside the taskbar, its one default key is <kbd>Alt</kbd>+<kbd>Space</kbd>. The Windows key, volume and switching
 keys below are Suave's once it is installed, or started with `--whole`.
+
+## Change shortcuts
+
+1. In the shortcuts list click **Edit keys.toml** or press <kbd>F4</kbd>. Suave opens the file in Notepad and starts it with
+   [commented examples](../keys.toml) if it is missing.
+2. Remove the `#` before a line and choose the keys. Save the file.
+3. Open the list again and click **Reload** or press <kbd>F5</kbd>. You can always reach the list with the keyboard button in quick settings.
+
+```toml
+search = "Ctrl+Alt+Space"
+quick = "Ctrl+Shift+A"
+shortcuts = "Ctrl+Alt+K"
+menu = "off"
+```
+
+Each entry replaces the shortcut in the tables below. Use `"off"` to release it or remove the line to restore its defaults.
+`search` replaces Alt+Space, its fallback and Win+S/Q. Win alone still opens search while Suave is the shell.
+
+| Names in the file | When they work |
+|---|---|
+| `search`, `quick`, `notifications`, `menu`, `shortcuts`, `overview` | Also beside the taskbar with Ctrl or Alt |
+| `tiling` | Installed or running with `--whole` |
+| `float`, `fill`, `close` | While windows tile |
+
+Use Ctrl, Alt or Win, optionally with Shift, and one letter A–Z, number 0–9, Space or F1–F11. Shortcuts with Win only work
+when Suave is the shell. Win+L, Win+Space, the dock numbers and Alt+F4 keep their usual use. Choose keys you can spare in other apps.
+
+Suave reads `%LOCALAPPDATA%\Suave\keys.toml` at startup and on **Reload**. With `SUAVE_HOME` set it reads `keys.toml` there.
+If a line is wrong, two actions share a key or Windows refuses a registration, the list shows the problem and the previous keys stay.
 
 ## Panels
 
@@ -142,6 +171,7 @@ While choosing a window:
 | Keys | What they do |
 |---|---|
 | Letters | Type to find a shortcut |
+| <kbd>F4</kbd> or <kbd>F5</kbd> | Edit keys.toml or reload it |
 | <kbd>Tab</kbd> | Suave or Windows |
 | <kbd>↑</kbd> <kbd>↓</kbd> | Scroll |
 | <kbd>PgUp</kbd> <kbd>PgDn</kbd> | Scroll a page |

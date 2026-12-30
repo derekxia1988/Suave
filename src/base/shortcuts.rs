@@ -109,7 +109,10 @@ pub const SUAVE: &[Group] = &[
     ),
     within("In the home panel", &[("Tab", "Month, to do or timer"), ("A-Z", "Type a task or an event"), ("Arrows | PageUpDown", "Choose a day")]),
     within("In the session screen", &[("LeftRight", "Choose, then Enter")]),
-    within("In this list", &[("A-Z", "Type to find a shortcut"), ("Tab", "Suave or Windows"), ("UpDown", "Scroll"), ("PageUpDown", "Scroll a page")]),
+    within(
+        "In this list",
+        &[("A-Z", "Type to find a shortcut"), ("F4 | F5", "Edit or reload keys.toml"), ("Tab", "Suave or Windows"), ("UpDown", "Scroll"), ("PageUpDown", "Scroll a page")],
+    ),
 ];
 
 /// Those of the Windows half that Suave takes for itself while windows tile, so that they do not mean what is said there.
@@ -323,18 +326,18 @@ pub const WINDOWS: &[Group] = &[
 
 /// One key as it is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cap {
+pub enum Cap<'a> {
     /// The Windows logo.
     Logo,
     Left,
     Up,
     Down,
     Right,
-    Word(&'static str),
+    Word(&'a str),
 }
 
 /// The keys a word of a line stands for, and how many of them. None for a word that nobody has heard of.
-pub fn caps(token: &'static str) -> Option<([Cap; 4], usize)> {
+pub fn caps(token: &str) -> Option<([Cap<'_>; 4], usize)> {
     use Cap::{Down, Left, Logo, Right, Up, Word};
     let one = |c| Some(([c; 4], 1));
     let two = |a, b| Some(([a, b, a, b], 2));
@@ -358,7 +361,7 @@ pub fn caps(token: &'static str) -> Option<([Cap; 4], usize)> {
         "1-9" => one(Word("1 \u{2013} 9")),
         "A-Z" => one(Word("A \u{2013} Z")),
         "Ctrl" | "Alt" | "Shift" | "Tab" | "Esc" | "Enter" | "Space" | "Del" | "Ins" | "Home" | "End" | "PgUp" | "PgDn" | "PrtScn" | "Pause" => one(Word(token)),
-        "Copilot" | "Mute" | "Click" | "Wheel" | "Drag" => one(Word(token)),
+        "Copilot" | "Mute" | "Click" | "Wheel" | "Drag" | "Off" => one(Word(token)),
         "F1" | "F2" | "F3" | "F4" | "F5" | "F6" | "F7" | "F8" | "F9" | "F10" | "F11" | "F12" => one(Word(token)),
         _ if token.len() == 1 && token.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b"/.,;".contains(&b)) => one(Word(token)),
         _ => None,
@@ -366,7 +369,7 @@ pub fn caps(token: &'static str) -> Option<([Cap; 4], usize)> {
 }
 
 /// The keys of a line: every way to it, and every word of each way.
-pub fn ways(keys: &'static str) -> impl Iterator<Item = std::str::Split<'static, char>> {
+pub fn ways(keys: &str) -> impl Iterator<Item = std::str::Split<'_, char>> {
     keys.split(" | ").map(|w| w.split(' '))
 }
 
@@ -397,7 +400,7 @@ pub fn meant(cap: Cap, word: &str) -> bool {
     names.iter().any(|n| *n == word || word.len() > 1 && n.starts_with(word))
 }
 /// Every word has to be found: among the keys, in what they do, or in the name of the group.
-fn matches(words: &[String], group: &Group, (keys, does): Line) -> bool {
+fn matches(words: &[String], group: &Group, (keys, does): (&str, &str)) -> bool {
     // Asked for every line of every picture: without words there is nothing to prepare.
     if words.is_empty() {
         return true;
@@ -427,19 +430,23 @@ pub struct Found {
     pub lines: Vec<Line>,
 }
 /// Without words, all of one part. With them, whatever fits of both, Suave first.
-pub fn found(words: &[String], part: usize) -> Vec<Found> {
+pub fn found<'a>(words: &[String], part: usize, shown: impl Fn(usize, &'static str) -> Option<&'a str>) -> Vec<Found> {
     let parts = if words.is_empty() { part..part + 1 } else { 0..SHEET.len() };
     parts
         .flat_map(|p| SHEET[p].iter().map(move |g| (p, g)))
-        .map(|(part, g)| Found { part, name: g.name, lines: g.lines.iter().copied().filter(|l| matches(words, g, *l)).collect() })
+        .map(|(part, g)| Found {
+            part,
+            name: g.name,
+            lines: g.lines.iter().copied().filter(|&(keys, does)| shown(part, keys).is_some_and(|keys| matches(words, g, (keys, does)))).collect(),
+        })
         .filter(|f| !f.lines.is_empty())
         .collect()
 }
 
 /// Without the Windows keys that are Suave's while windows tile. A group of which nothing is left is gone.
-pub fn without_taken(found: &mut Vec<Found>) {
+pub fn without_taken(found: &mut Vec<Found>, changed: impl Fn(&str) -> bool) {
     for f in found.iter_mut().filter(|f| f.part == 1) {
-        f.lines.retain(|l| !TAKEN_BY_TILES.contains(&l.0));
+        f.lines.retain(|l| !TAKEN_BY_TILES.contains(&l.0) || changed(l.0));
     }
     found.retain(|f| !f.lines.is_empty());
 }
@@ -482,6 +489,10 @@ mod tests {
     use crate::tiles::Do;
     use std::collections::HashSet;
     use std::mem::discriminant;
+
+    fn found(words: &[String], part: usize) -> Vec<Found> {
+        super::found(words, part, |_, keys| Some(keys))
+    }
 
     fn every() -> impl Iterator<Item = (usize, &'static Group, Line)> {
         SHEET.iter().enumerate().flat_map(|(p, part)| part.iter().flat_map(move |g| g.lines.iter().map(move |l| (p, g, *l))))
@@ -673,12 +684,12 @@ mod tests {
         }
         assert_eq!(taken, TAKEN_BY_TILES.into_iter().collect::<HashSet<_>>());
         let mut shown = found(&[], 1);
-        without_taken(&mut shown);
+        without_taken(&mut shown, |_| false);
         let left: Vec<&str> = shown.iter().flat_map(|f| f.lines.iter().map(|l| l.0)).collect();
         assert!(!left.iter().any(|k| TAKEN_BY_TILES.contains(k)) && left.contains(&"Win Shift M") && left.contains(&"Win Shift Enter"));
         // The same keys in Suave's half stay: there they say what they do now.
         let mut suave = found(&[], 0);
-        without_taken(&mut suave);
+        without_taken(&mut suave, |_| false);
         assert_eq!(suave.iter().map(|f| f.lines.len()).sum::<usize>(), SUAVE.iter().map(|g| g.lines.len()).sum::<usize>());
     }
     #[test]

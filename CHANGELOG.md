@@ -4,6 +4,7 @@ Each version has its own section. It becomes the text of its release, and Suave 
 
 ## Unreleased
 
+- Change shortcuts in `keys.toml` and reload them from the shortcuts list.
 - Click the cross at the end of the bar to quit Suave and bring back the Windows taskbar.
 
 ## 0.8.0

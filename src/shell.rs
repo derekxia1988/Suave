@@ -251,6 +251,8 @@ pub enum Id {
     /// The button in quick settings, and the two halves of the sheet it opens.
     Sheet,
     Half(usize),
+    EditKeys,
+    ReloadKeys,
     /// Something in the overview of all desktops.
     Over(overview::layout::Zone),
     /// The button on the About page: look, or update.
@@ -2721,10 +2723,12 @@ impl Shell {
                     self.show(None);
                 }
             }
-            Ev::Hotkey | Ev::Show => match self.elsewhere().filter(|_| self.leads()) {
+            Ev::Hotkey(Key::Search) | Ev::Show => match self.elsewhere().filter(|_| self.leads()) {
                 Some(n) => _ = self.sys.heads().one(n, Msg::Key(Key::Search)),
                 None => self.show(Some(Panel::Start)),
             },
+            Ev::Hotkey(key) if !self.hidden => self.on_key(key),
+            Ev::Hotkey(_) => {}
             Ev::Settings => {
                 crate::tiles::again();
                 // A keyboard may have been added.
@@ -3214,6 +3218,8 @@ impl Shell {
             Id::Back => self.quick(Page::Main),
             Id::Sheet => self.show(Some(Panel::Sheet)),
             Id::Half(n) => self.sheet_half(n),
+            Id::EditKeys => self.edit_shortcuts(),
+            Id::ReloadKeys => self.reload_shortcuts(),
             Id::Update => self.newer_click(),
             Id::Desk(i) => {
                 self.go_to_desk(i);
@@ -3824,6 +3830,9 @@ impl Shell {
             Msg::Tray(v) => self.on_tray(v),
             Msg::Toast(e) => self.on_toast(e),
             Msg::Key(k) => return self.on_key(k),
+            Msg::ReloadKeys => return self.reload_shortcuts(),
+            Msg::KeysOpened(ok) => self.sheet.note = Some(if ok { "Save keys.toml, then press F5 to reload" } else { "Cannot open keys.toml" }.into()),
+            Msg::Shortcuts(keys) => return self.shortcuts_read(keys),
             Msg::Small(h) => self.put_down(h),
             Msg::Tiled(on) => self.say_tiled(on),
             Msg::Shift(on, moves, up) => self.shift(on, &moves, up),

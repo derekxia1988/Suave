@@ -2,6 +2,7 @@
 //! almost any call to Windows, so it decides nothing: it translates what it is told and puts it in line. The program reads the line
 //! when it is ready.
 use crate::base::drops::Thing;
+use crate::os::keys::{bindings::Binding, Key};
 use crate::os::{drag, earn_focus, hwnd, id, taskbar, toast};
 use crate::setup::LEAVE;
 use std::cell::{Cell, RefCell};
@@ -41,8 +42,7 @@ pub enum Ev {
     Char(char),
     /// We have the keyboard, or no longer.
     Active(bool),
-    /// The shortcut for the search.
-    Hotkey,
+    Hotkey(Key),
     /// Something was chosen in the settings of Windows.
     Settings,
     /// Screens have come, gone or changed.
@@ -99,6 +99,7 @@ const MORE: PCWSTR = w!("Suave.Ears.Beside");
 struct Desk {
     line: VecDeque<Ev>,
     ears: isize,
+    hotkeys: Vec<(i32, Key)>,
     /// The window the pointer was last seen in.
     over: isize,
     /// The first half of a letter that takes two.
@@ -153,13 +154,13 @@ impl Desk {
             WM_CAPTURECHANGED => Ev::Lost,
             // A held Enter is one press: it must never count as the second one that a question waits for. Nor does a held space
             // start and stop a timer all the while; the letter it makes comes with WM_CHAR.
-            WM_KEYDOWN if [VK_RETURN.0, VK_SPACE.0].contains(&(w as u16)) && l & (1 << 30) != 0 => return Some(0),
+            WM_KEYDOWN if [VK_RETURN.0, VK_SPACE.0, VK_F4.0, VK_F5.0].contains(&(w as u16)) && l & (1 << 30) != 0 => return Some(0),
             WM_KEYDOWN => Ev::Key(w as u16),
             WM_CHAR => {
                 self.letter(w as u16);
                 return Some(0);
             }
-            WM_HOTKEY => Ev::Hotkey,
+            WM_HOTKEY if ears => Ev::Hotkey(self.hotkeys.iter().find(|h| h.0 == w as i32)?.1),
             // A click must not take the keyboard from the program that has it.
             WM_MOUSEACTIVATE => return Some(MA_NOACTIVATE as isize),
             // Alt+F4 and Alt+Space are not for us. All else is, or the screen could not go dark by itself.
@@ -330,13 +331,40 @@ fn listen(leads: bool) -> Result<isize> {
     }
     Ok(ears)
 }
-/// Alt+Space opens the search, or Ctrl+Alt+Space where another program was first.
-pub fn hotkey(ears: isize) {
-    for with in [MOD_ALT, MOD_ALT | MOD_CONTROL] {
-        if unsafe { RegisterHotKey(Some(hwnd(ears)), 1, with | MOD_NOREPEAT, VK_SPACE.0 as u32) }.is_ok() {
-            break;
+/// Keep the last set until Windows has agreed to every new key. The number belongs to the chord, so two actions can trade keys.
+pub fn hotkeys(changes: &[Binding]) -> std::result::Result<(), String> {
+    let (window, old) = DESK.with_borrow(|d| (Some(hwnd(d.ears)), d.hotkeys.clone()));
+    let mut next = vec![];
+    let mut add = |vk: u16, mods: HOT_KEY_MODIFIERS, key| {
+        let id = (mods.0 << 8 | u32::from(vk)) as i32;
+        let ok = old.iter().any(|h| h.0 == id) || unsafe { RegisterHotKey(window, id, mods | MOD_NOREPEAT, vk.into()) }.is_ok();
+        if ok {
+            next.push((id, key));
+        }
+        ok
+    };
+    let release = |from: &[(i32, Key)], keep: &[(i32, Key)]| {
+        for (id, _) in from.iter().filter(|(id, _)| !keep.iter().any(|h| h.0 == *id)) {
+            let _ = unsafe { UnregisterHotKey(window, *id) };
+        }
+    };
+    for b in changes.iter().filter(|b| b.vk != 0 && !b.hooked()) {
+        if !add(b.vk, b.mods, b.key) {
+            release(&next, &old);
+            return Err(format!("{} is already in use", b.caps));
         }
     }
+    if !changes.iter().any(|b| b.key == Key::Search)
+        && !add(VK_SPACE.0, MOD_ALT, Key::Search)
+        && !add(VK_SPACE.0, MOD_CONTROL | MOD_ALT, Key::Search)
+        && old.iter().any(|h| h.1 == Key::Search)
+    {
+        release(&next, &old);
+        return Err("Alt Space and Ctrl Alt Space are both in use".into());
+    }
+    release(&old, &next);
+    DESK.with_borrow_mut(|d| d.hotkeys = next);
+    Ok(())
 }
 
 /// The two windows of the head on this screen, or zeros: the one that shows, and the one that feels.
@@ -585,6 +613,14 @@ pub fn nap(most: Duration) {
 mod tests {
     use super::*;
     #[test]
+    fn only_a_registered_key_at_our_window_is_answered() {
+        let mut d = Desk { ears: 1, hotkeys: vec![(77, Key::Quick)], ..Default::default() };
+        d.hear(1, WM_HOTKEY, 77, 0);
+        d.hear(2, WM_HOTKEY, 77, 0);
+        d.hear(1, WM_HOTKEY, 78, 0);
+        assert_eq!(d.line, [Ev::Hotkey(Key::Quick)]);
+    }
+    #[test]
     fn letters_of_two_halves_come_out_whole() {
         let mut d = Desk::default();
         "aé🙂".encode_utf16().for_each(|u| d.letter(u));
@@ -606,6 +642,8 @@ mod tests {
         d.hear(1, WM_KEYDOWN, enter, 1 | 1 << 30);
         d.hear(1, WM_KEYDOWN, usize::from(VK_LEFT.0), 1 | 1 << 30);
         d.hear(1, WM_KEYDOWN, usize::from(VK_SPACE.0), 1 | 1 << 30);
+        d.hear(1, WM_KEYDOWN, usize::from(VK_F4.0), 1 | 1 << 30);
+        d.hear(1, WM_KEYDOWN, usize::from(VK_F5.0), 1 | 1 << 30);
         // The letter is another matter: in a text a held space makes many.
         d.hear(1, WM_CHAR, 32, 1 | 1 << 30);
         assert_eq!(d.line, [Ev::Key(VK_RETURN.0), Ev::Key(VK_LEFT.0), Ev::Char(' ')]);

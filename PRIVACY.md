@@ -20,7 +20,7 @@ internet.
 
 Suave keeps a few small files in `%LOCALAPPDATA%\Suave`, among them:
 
-- `suave.toml`: your settings; `look.toml`: a look you have saved
+- `suave.toml` holds your settings, `keys.toml` your choice of shortcuts and `look.toml` a look you have saved
 - `dock.txt`: the apps you have pinned
 - `todo.txt`: your to-do list, as plain text
 - `agenda.txt`: your events, as plain text

@@ -161,6 +161,7 @@ impl Shell {
         }
         to(Msg::Paper(self.paper.clone(), None));
         to(Msg::Tone(self.hue, self.strength));
+        to(Msg::Shortcuts(Ok(self.sheet.changes.to_vec())));
         to(Msg::Sound(self.sound.clone()));
         to(Msg::Net(self.net.clone()));
         to(Msg::Track(self.track.clone()));

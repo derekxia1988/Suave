@@ -109,9 +109,10 @@ impl Whole {
 
 impl Shell {
     /// Take over the keys. Without the taskbar gone they stay with Windows.
-    pub fn begin_whole(&mut self) {
+    pub(crate) fn take_shortcuts(&self) {
         if self.whole.on && self.leads() {
             self.sys.take_keys(Take {
+                changes: self.sheet.changes.to_vec(),
                 win: true,
                 desks: self.prefs.glide,
                 tab: true,
@@ -120,6 +121,11 @@ impl Shell {
                 tongue: self.tongues_shown(),
                 tile: self.prefs.tile,
             });
+        }
+    }
+    pub fn begin_whole(&mut self) {
+        if self.whole.on && self.leads() {
+            self.take_shortcuts();
             self.snap_now();
             if !self.discreet {
                 crate::os::tabs::away();
@@ -569,9 +575,12 @@ impl Shell {
         if self.whole.now.as_ref().is_some_and(|n| n.0.source != TILED) {
             return;
         }
+        let keys = crate::sheet::key_caps(&self.sheet.changes, 0, "Win T").replace(' ', "+");
         let (title, body) = match on {
-            true => ("Windows tile", format!("{}. Win+T lets them stand freely", crate::prefs::Layout::WORDS[self.prefs.tile_layout.at()])),
-            false => ("Windows stand freely", "Win+T tiles them again".into()),
+            true if keys == "Off" => ("Windows tile", crate::prefs::Layout::WORDS[self.prefs.tile_layout.at()].into()),
+            false if keys == "Off" => ("Windows stand freely", "Turn tiling on in App windows".into()),
+            true => ("Windows tile", format!("{}. {keys} lets them stand freely", crate::prefs::Layout::WORDS[self.prefs.tile_layout.at()])),
+            false => ("Windows stand freely", format!("{keys} tiles them again")),
         };
         self.say("Suave", TILED, title, &body, 3);
     }

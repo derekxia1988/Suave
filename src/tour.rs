@@ -2309,6 +2309,24 @@ impl Tour {
             Wait(900),
             Shot("32-sheet"),
             Check("Suave's half is all there without scrolling", |s| s.sheet.part == 0 && s.sheet_most() == 0.0),
+            Check("a custom key can be found in place of the old one", |s| {
+                let buttons = there(s, Id::EditKeys) && there(s, Id::ReloadKeys);
+                s.shortcuts_read(crate::os::keys::bindings::read("quick = 'Ctrl+Alt+K'\nsearch = 'Ctrl+Shift+Space'"));
+                let quick = |words| s.sheet_lists(&crate::base::shortcuts::words(words), 0).0.iter().any(|(g, _)| g.lines.iter().any(|l| l.1 == "Quick settings"));
+                buttons && quick("ctrl alt k") && !quick("win a")
+            }),
+            Wait(600),
+            Shot("32-sheet-changed"),
+            Check("a bad edit leaves those keys alone", |s| {
+                s.shortcuts_read(crate::os::keys::bindings::read("quick = 'K'"));
+                s.sheet.changes.len() == 2 && s.sheet.note.is_some()
+            }),
+            Now(|s| {
+                s.shortcuts_read(Ok(vec![]));
+                s.sheet.note = None;
+                s.settle();
+            }),
+            Wait(600),
             Check("it takes clicks, and what is below it does not", |s| s.takes(s.g.w / 2.0, s.bar() + s.sheet_h() - 20.0) && !s.takes(s.g.w / 2.0, s.bar() + s.sheet_h() + 40.0)),
             Check("Enter does nothing", |s| {
                 s.event(Ev::Key(0x0D));
@@ -4791,7 +4809,7 @@ impl Tour {
             Now(|s| pull_up(s, "Calculator")),
             Wait(300),
             Check("an icon is in the hand, well away", |s| s.pulled_away() && s.dock.out.is_some()),
-            Now(|s| s.event(Ev::Hotkey)),
+            Now(|s| s.event(Ev::Hotkey(Key::Search))),
             Wait(900),
             Now(release_here),
             Wait(900),

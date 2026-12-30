@@ -321,7 +321,7 @@ fn run(mut tour: Option<Tour>, over: bool, whole: bool) -> Result<()> {
     });
     let mut s = Shell::new(link, whole, !over && tour.is_none(), tour.is_some(), None)?;
     if tour.is_none() {
-        win::hotkey(ears);
+        s.load_shortcuts();
         // Whatever there was to say to whom started us has been said. Windows ends everybody who still belongs to a console when its
         // window is closed, and that is what people do with the one they have just installed Suave from.
         os::leave_console();

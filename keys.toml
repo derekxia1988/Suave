@@ -1,0 +1,17 @@
+# Suave shortcuts. Remove the # before an example to use it.
+# Save, then press F5 in the shortcuts list. Remove a line to restore its default.
+# Combine Ctrl, Alt or Win with an optional Shift and A-Z, 0-9, Space or F1-F11.
+# Use "off" to release a shortcut. Win alone still opens search.
+
+# search = "Ctrl+Alt+Space"       # Alt+Space and Win+S or Win+Q
+# quick = "Ctrl+Shift+A"          # Win+A
+# notifications = "Ctrl+Shift+N"  # Win+N
+# menu = "Ctrl+Alt+X"             # Win+X
+# shortcuts = "Ctrl+Alt+K"        # Win+/
+# overview = "Ctrl+Alt+O"         # Win+Tab
+
+# With Suave installed or running with --whole
+# tiling = "Win+Alt+T"            # Win+T
+# float = "Win+Alt+F"             # Win+F while tiling
+# fill = "Win+Alt+M"              # Win+M while tiling
+# close = "Win+Alt+W"             # Win+W while tiling

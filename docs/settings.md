@@ -7,7 +7,7 @@ Each setting has a line in [`suave.toml`](#suavetoml), given here as *key*.
 
 - [Look](#look), [Bar](#bar), [Dock](#dock), [App windows](#app-windows), [Calendar](#calendar), [Search](#search), [Notifications](#notifications), [Desktops](#desktops),
   [About](#about)
-- [The files](#the-files): [suave.toml](#suavetoml), [look.toml](#looktoml), [dock.txt](#docktxt), [todo.txt](#todotxt), [agenda.txt](#agendatxt),
+- [The files](#the-files): [suave.toml](#suavetoml), [keys.toml](#keystoml), [look.toml](#looktoml), [dock.txt](#docktxt), [todo.txt](#todotxt), [agenda.txt](#agendatxt),
   [the rest](#the-rest)
 
 The list of pages also has *Windows settings*, which opens those of Windows.
@@ -289,6 +289,10 @@ A "number" may be written with or without a point; a "whole number" without one.
 
 Files from older versions still work: `pace` may be `"calm"`, `"quick"` or `"instant"`, `icons` may be `"small"`, `"medium"` or
 `"large"`, and `meters = false` without a `memory` line turns both rings off.
+
+### keys.toml
+
+[Change shortcuts](shortcuts.md#change-shortcuts) in this file. Saving a look or resetting the settings leaves it alone.
 
 ### look.toml
 

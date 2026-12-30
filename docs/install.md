@@ -106,7 +106,7 @@ program it does not know: choose *More info*, then *Run anyway*.
 It then runs beside the taskbar of Windows:
 
 - the bar, the dock and the panels are there, and the bar keeps its strip at the top;
-- <kbd>Alt</kbd>+<kbd>Space</kbd> opens the search, and the other keys do what they always did;
+- <kbd>Alt</kbd>+<kbd>Space</kbd> opens the search by default. You can [choose other shortcuts](shortcuts.md#change-shortcuts).
 - the taskbar, the Start menu, the banners and the notification area stay with Windows;
 - it does not start by itself, and there is no guard.
 

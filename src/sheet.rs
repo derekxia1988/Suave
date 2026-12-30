@@ -4,8 +4,18 @@ use crate::base::field::{Field, To};
 use crate::base::shortcuts::{columns, found, without_taken, words, Found, TILING};
 use crate::base::side::Side;
 use crate::motion::Spring;
-use crate::os::clip;
+use crate::os::{
+    self, clip,
+    keys::{
+        bindings::{self, Binding},
+        Key,
+    },
+};
 use crate::shell::{Panel, Shell};
+use crate::sys::Msg;
+use crate::win;
+use std::io::Write;
+use std::sync::Arc;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 /// As wide as this where there is room for it, and never more than three columns.
@@ -23,12 +33,16 @@ pub const HEAD: f32 = 58.0;
 pub const END: f32 = 20.0;
 /// What is said when Suave only runs beside the taskbar.
 pub const NOTE: f32 = 30.0;
+const RELOADED: &str = "Shortcuts reloaded";
 /// The name of a group, one line of it, and what follows before the next.
 pub const NAME: f32 = 30.0;
 pub const LINE: f32 = 28.0;
 pub const AFTER: f32 = 16.0;
 
 pub struct Sheet {
+    pub changes: Arc<[Binding]>,
+    pub note: Option<String>,
+    loading: bool,
     pub query: Field,
     /// Which half, and which it was.
     pub part: usize,
@@ -43,11 +57,93 @@ pub struct Sheet {
 impl Default for Sheet {
     fn default() -> Self {
         // It keeps step with the shape, as what is in the other panels does.
-        Self { query: Field::default(), part: 0, was: 0, coming: Spring::unit(0.0, 23.0), turn: Spring::unit(1.0, 20.0), scroll: Spring::px(0.0, 24.0), beside: false }
+        Self {
+            changes: Arc::default(),
+            note: None,
+            loading: false,
+            query: Field::default(),
+            part: 0,
+            was: 0,
+            coming: Spring::unit(0.0, 23.0),
+            turn: Spring::unit(1.0, 20.0),
+            scroll: Spring::px(0.0, 24.0),
+            beside: false,
+        }
     }
 }
 
+fn read_keys() -> Result<Vec<Binding>, String> {
+    let text = crate::sys::read_text(&os::home().join("keys.toml"), 64 << 10).ok_or("Cannot read keys.toml")?;
+    bindings::read(&text)
+}
+
+fn edit_keys() -> std::io::Result<()> {
+    let folder = os::home();
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join("keys.toml");
+    match std::fs::File::create_new(&path) {
+        Ok(mut file) => file.write_all(include_bytes!("../keys.toml"))?,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    std::process::Command::new(os::tool("notepad.exe")).arg(path).spawn()?;
+    Ok(())
+}
+
+pub fn key_caps<'a>(changes: &'a [Binding], part: usize, usual: &'static str) -> &'a str {
+    if part == 1 || changes.is_empty() {
+        return usual;
+    }
+    if usual == "Win | Alt Space" && changes.iter().any(|b| b.key == Key::Search) {
+        return "Win";
+    }
+    changes.iter().find(|b| b.usual == usual).map_or(usual, |b| &b.caps)
+}
+
 impl Shell {
+    pub fn load_shortcuts(&mut self) {
+        let _ = win::hotkeys(&[]);
+        self.reload_shortcuts();
+    }
+    pub fn edit_shortcuts(&mut self) {
+        if !self.discreet {
+            self.sys.later_message("keys", || Msg::KeysOpened(edit_keys().is_ok()));
+        }
+    }
+    pub fn reload_shortcuts(&mut self) {
+        if !self.leads() {
+            return self.sys.lead(Msg::ReloadKeys);
+        }
+        if !self.sheet.loading {
+            self.sheet.loading = true;
+            self.sys.later_message("keys", || Msg::Shortcuts(read_keys()));
+        }
+    }
+    pub fn shortcuts_read(&mut self, changes: Result<Vec<Binding>, String>) {
+        self.sheet.loading = false;
+        let changes = changes.and_then(|all| {
+            if self.leads() && !self.discreet {
+                win::hotkeys(&all)?;
+            }
+            Ok(all)
+        });
+        if self.leads() {
+            self.sys.tell_others(Msg::Shortcuts(changes.clone()));
+        }
+        match changes {
+            Ok(all) => {
+                self.sheet.note = (self.open == Some(Panel::Sheet)).then(|| RELOADED.into());
+                if *self.sheet.changes != all {
+                    self.sheet.changes = all.into();
+                    self.take_shortcuts();
+                }
+            }
+            Err(e) => self.sheet.note = Some(e),
+        }
+        if self.open == Some(Panel::Sheet) {
+            self.sheet_typed();
+        }
+    }
     pub fn sheet_w(&self) -> f32 {
         (self.g.w - self.thick(Side::Left) - self.thick(Side::Right) - 80.0).clamp(NARROW, WIDE)
     }
@@ -56,12 +152,23 @@ impl Shell {
     }
     /// What is shown, each group with its column, and how tall the whole of it is.
     pub fn sheet_lists(&self, words: &[String], part: usize) -> (Vec<(Found, usize)>, f32) {
-        let mut found = found(words, part);
+        let changes = &self.sheet.changes;
+        let mut found = found(words, part, |p, keys| {
+            if changes.is_empty() {
+                Some(keys)
+            } else if p == 1 {
+                (!changes.iter().any(|b| b.caps == keys && (!b.hooked() || self.whole.on) && (!matches!(b.key, Key::Tile(_)) || self.prefs.tile))).then_some(keys)
+            } else if keys == "Ctrl Alt Space" && changes.iter().any(|b| b.key == Key::Search) {
+                None
+            } else {
+                Some(key_caps(changes, p, keys))
+            }
+        });
         // Of these keys nothing is taken while no window tiles.
         found.retain(|f| f.name != TILING || self.prefs.tile);
         // And while they do, some of Windows' own are not Windows' any more.
         if self.whole.on && self.prefs.tile {
-            without_taken(&mut found);
+            without_taken(&mut found, |k| changes.iter().any(|b| b.usual == k));
         }
         let tall: Vec<f32> = found.iter().map(|f| NAME + LINE * f.lines.len() as f32).collect();
         let (at, deep) = columns(&tall, self.sheet_columns(), AFTER);
@@ -69,7 +176,7 @@ impl Shell {
     }
     /// Above the lists.
     fn sheet_above(&self) -> f32 {
-        TOP + HEAD + if self.sheet.beside { NOTE } else { 0.0 }
+        TOP + HEAD + if self.sheet.beside || self.sheet.note.is_some() { NOTE } else { 0.0 }
     }
     /// As deep as what is shown needs, or as there is room for. Like the search, it follows what is typed.
     pub fn sheet_h(&self) -> f32 {
@@ -99,6 +206,9 @@ impl Shell {
     }
     /// It opens at the start of the half that was looked at last.
     pub fn sheet_open(&mut self) {
+        if self.sheet.note.as_deref() == Some(RELOADED) {
+            self.sheet.note = None;
+        }
         self.sheet.query = Field::default();
         self.sheet.scroll.set(0.0);
         self.sheet.turn.set(1.0);
@@ -133,6 +243,8 @@ impl Shell {
         let page = self.sheet_h() - self.sheet_above() - END - LINE;
         let q = &mut self.sheet.query;
         match k {
+            VK_F5 => return self.reload_shortcuts(),
+            VK_F4 => return self.edit_shortcuts(),
             VK_TAB => return self.sheet_half(1 - self.sheet.part),
             VK_UP => return self.sheet_scroll(-LINE * 3.0),
             VK_DOWN => return self.sheet_scroll(LINE * 3.0),

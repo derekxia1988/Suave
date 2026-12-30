@@ -1,7 +1,7 @@
 //! The sheet of shortcuts, a large bulge under the bar: the two halves and the field, then groups in columns with their keys as
 //! small caps.
 use super::*;
-use crate::base::shortcuts::{caps, marks, ways, words, Cap, Line, PARTS};
+use crate::base::shortcuts::{caps, marks, ways, words, Cap, PARTS};
 use crate::sheet::*;
 
 const FROM: (f32, f32) = (0.0, -6.0);
@@ -31,9 +31,10 @@ impl Shell {
         self.part(p, 0, FROM);
         self.sheet_head(rect(x, y, w, 40.0), &words);
         y += HEAD;
-        if self.sheet.beside {
+        if self.sheet.beside || self.sheet.note.is_some() {
             let t = self.theme;
-            self.g.text("Suave only runs beside the taskbar just now: of its own keys, only Alt Space works.", rect(x, y - 8.0, w, 20.0), 13.0, 500, t.dim, Left);
+            let note = self.sheet.note.as_deref().unwrap_or("Beside the taskbar, Win shortcuts and tiling stay with Windows.");
+            self.g.text(note, rect(x, y - 8.0, w, 20.0), 13.0, 500, t.dim, Left);
             y += NOTE;
         }
         // The lists end where the panel ends, also while it is on its way.
@@ -99,7 +100,13 @@ impl Shell {
             self.g.text(&format!("{n} found"), rect(tabs.right() + 14.0, tabs.y, 120.0, tabs.h), 13.0, 500, t.dim, Left);
         }
 
-        let field = rect(r.right() - 340.0, r.y + 2.0, 340.0, 36.0);
+        let width = (r.w - tabs.w - 12.0).min(340.0);
+        let field = rect(r.right() - width, r.y + 2.0, width, 36.0);
+        let start = tabs.right() + if words.is_empty() { 12.0 } else { 110.0 };
+        if field.x - start >= 246.0 {
+            self.action(Id::EditKeys, rect(start, tabs.y, 130.0, tabs.h), i::KEYBOARD, "Edit keys.toml", 0.0);
+            self.action(Id::ReloadKeys, rect(start + 138.0, tabs.y, 96.0, tabs.h), i::REFRESH, "Reload", 0.0);
+        }
         self.g.fill(field, 18.0, t.raised);
         self.g.icon(i::SEARCH, (field.x + 20.0, field.cy()), 14.0, t.dim);
         let text = rect(field.x + 40.0, field.y, field.w - 56.0, field.h);
@@ -136,12 +143,13 @@ impl Shell {
             return;
         }
         let n = self.sheet_columns();
+        let changes = self.sheet.changes.clone();
         let column = ((view.w - BETWEEN * (n - 1) as f32) / n as f32).floor();
         // The keys of a column are as wide as its widest, so that what they do stands in one line.
         let mut keys = vec![0.0f32; n];
         for (found, k) in &lists {
             for line in &found.lines {
-                keys[*k] = keys[*k].max(self.keys_width(line.0));
+                keys[*k] = keys[*k].max(self.keys_width(key_caps(&changes, found.part, line.0)));
             }
         }
         let mut at = vec![view.y - up; n];
@@ -165,12 +173,12 @@ impl Shell {
                 let r = rect(x, y + NAME + LINE * row as f32, column, LINE);
                 if seen(r.y, r.h) {
                     self.g.alpha = shown * top(r.y, r.h);
-                    self.sheet_line(r, keys[*k], *line, words);
+                    self.sheet_line(r, keys[*k], (key_caps(&changes, found.part, line.0), line.1), words);
                 }
             }
         }
     }
-    fn sheet_line(&mut self, r: Rect, keys: f32, (shortcut, does): Line, words: &[String]) {
+    fn sheet_line(&mut self, r: Rect, keys: f32, (shortcut, does): (&str, &str), words: &[String]) {
         let t = self.theme;
         let mut x = r.x;
         for (k, way) in ways(shortcut).enumerate() {
@@ -202,7 +210,7 @@ impl Shell {
             Cap::Word(w) => (self.g.width(w, LETTER, 600).ceil() + 14.0).max(24.0),
         }
     }
-    fn keys_width(&mut self, shortcut: &'static str) -> f32 {
+    fn keys_width(&mut self, shortcut: &str) -> f32 {
         let mut all = 0.0;
         for (k, way) in ways(shortcut).enumerate() {
             if k > 0 {

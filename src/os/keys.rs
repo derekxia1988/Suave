@@ -1,8 +1,10 @@
 //! The keys Suave answers instead of Windows, by a low level hook on a thread of its own: typing has to stay immediate whatever
 //! the rest of the program does.
+pub mod bindings;
 use super::Post;
 use crate::tile::Way;
 use crate::tiles::Do;
+use bindings::Binding;
 use std::cell::RefCell;
 use std::sync::{Mutex, PoisonError};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -58,8 +60,9 @@ pub enum Key {
     Tiling,
 }
 /// Which of them to take; the others go to Windows untouched.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Take {
+    pub changes: Vec<Binding>,
     /// Win alone, Win+S/Q/A/N, Win+/ and Win+digits.
     pub win: bool,
     pub desks: bool,
@@ -120,8 +123,8 @@ struct Machine {
 }
 impl Machine {
     fn set(&mut self, take: Take) {
-        self.take = take;
         self.tabbing &= take.tab;
+        self.take = take;
     }
     fn is_ours(&self, vk: u16) -> bool {
         self.ours[vk as usize >> 6 & 3] >> (vk & 63) & 1 != 0
@@ -229,7 +232,23 @@ impl Machine {
     }
     /// What a key that is not a modifier stands for right now. Asks as little as possible: this runs for every letter that is typed.
     fn meaning(&self, vk: u16, held: &dyn Fn(u16) -> bool) -> Option<Key> {
-        let (take, win) = (self.take, || held(LWIN) || held(RWIN));
+        let take = &self.take;
+        if take.changes.is_empty() || self.tabbing {
+            return self.usual(vk, held);
+        }
+        for b in &take.changes {
+            if b.vk != 0 && b.vk == vk && b.hooked() && b.pressed(held) {
+                return match b.key {
+                    Key::Tile(_) if !take.tile => None,
+                    Key::Overview if !take.overview => None,
+                    key => Some(key),
+                };
+            }
+        }
+        self.usual(vk, held).filter(|key| !take.changes.iter().any(|b| b.key == *key))
+    }
+    fn usual(&self, vk: u16, held: &dyn Fn(u16) -> bool) -> Option<Key> {
+        let (take, win) = (&self.take, || held(LWIN) || held(RWIN));
         if self.tabbing {
             match VIRTUAL_KEY(vk) {
                 VK_TAB => {}
@@ -316,8 +335,12 @@ struct Wish {
     /// ... and can be sent messages.
     thread: u32,
 }
-static WISH: Mutex<Wish> =
-    Mutex::new(Wish { take: Take { win: false, desks: false, tab: false, volume: false, overview: false, tongue: false, tile: false }, post: None, alive: false, thread: 0 });
+static WISH: Mutex<Wish> = Mutex::new(Wish {
+    take: Take { changes: Vec::new(), win: false, desks: false, tab: false, volume: false, overview: false, tongue: false, tile: false },
+    post: None,
+    alive: false,
+    thread: 0,
+});
 
 struct Live {
     machine: Machine,
@@ -460,7 +483,7 @@ fn run() {
                 (wish.alive, wish.thread) = (false, 0);
                 break;
             };
-            let take = wish.take;
+            let take = wish.take.clone();
             drop(wish);
             LIVE.with_borrow_mut(|l| {
                 let l = l.get_or_insert_with(|| Live { machine: Machine::default(), post: post.clone(), hook: None });
@@ -496,8 +519,8 @@ fn run() {
 /// `post` is called on the thread every key waits for: it must only pass the key on.
 pub fn take(what: Take, post: Post<Key>) {
     let mut wish = WISH.lock().unwrap_or_else(PoisonError::into_inner);
-    wish.take = what;
     wish.post = (what != Take::default()).then_some(post);
+    wish.take = what;
     if wish.alive {
         // One that is still starting reads the wish anyway.
         if wish.thread != 0 {
@@ -545,7 +568,7 @@ pub(crate) mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    pub const ALL: Take = Take { win: true, desks: true, tab: true, volume: true, overview: false, tongue: false, tile: false };
+    pub const ALL: Take = Take { changes: Vec::new(), win: true, desks: true, tab: true, volume: true, overview: false, tongue: false, tile: false };
     const LSHIFT: u16 = VK_LSHIFT.0;
     const LCTRL: u16 = VK_LCONTROL.0;
     const TAB: u16 = VK_TAB.0;
@@ -614,6 +637,29 @@ pub(crate) mod tests {
     const LEFT: i32 = VK_LEFT.0 as i32;
     const RIGHT: i32 = VK_RIGHT.0 as i32;
     const ESC: i32 = VK_ESCAPE.0 as i32;
+
+    #[test]
+    fn changed_keys_replace_the_old_ones_until_reset() {
+        let changes = bindings::read("quick = 'Win+Alt+K'\nsearch = 'Ctrl+Alt+Space'\nmenu = 'off'\nclose = 'Win+Alt+W'").unwrap();
+        let mut d = Desk::new(Take { changes, ..ALL });
+        assert_eq!(d.keys(&[W, 65, -65, 83, -83, 81, -81, 88, -88, -W]), []);
+        assert_eq!(d.keys(&[W, -W]), [Key::Win]);
+        let quick = &[W, A, 75, 75, -75, -A, -W];
+        assert_eq!(d.keys(quick), [Key::Quick]);
+        assert_eq!(d.keys(&[W, A, SH, 75, -75, -SH, -A, -W]), []);
+        d.game = true;
+        assert_eq!(d.keys(quick), []);
+        d.game = false;
+        let close = &[W, A, 87, -87, -A, -W];
+        assert_eq!(d.keys(close), []);
+        d.machine.take.tile = true;
+        assert_eq!(d.keys(close), [Key::Tile(Do::Close)]);
+        assert_eq!(d.keys(&[W, 87, -87, -W]), []);
+        d.machine.set(ALL);
+        assert_eq!(d.keys(quick), []);
+        assert_eq!(d.keys(&[W, 65, -65, -W]), [Key::Quick]);
+        assert!(d.down.is_empty());
+    }
 
     #[test]
     fn win_alone_is_ours_and_with_others_it_is_not() {
@@ -814,7 +860,7 @@ pub(crate) mod tests {
                     whole = false;
                 } else if lossy && roll < 6 {
                     let mut on = || dice.below(2) == 0;
-                    d.machine.set(Take { win: on(), desks: on(), tab: on(), volume: true, overview: on(), tongue: on(), tile: on() });
+                    d.machine.set(Take { win: on(), desks: on(), tab: on(), volume: true, overview: on(), tongue: on(), tile: on(), ..ALL });
                     whole = false;
                 } else if roll < 8 {
                     d.now += 3000;

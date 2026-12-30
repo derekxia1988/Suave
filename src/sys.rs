@@ -52,6 +52,9 @@ pub enum Msg {
     /// The recent files of an app, for the menu of the dock.
     Jumps(String, Vec<jump::Jump>),
     Key(keys::Key),
+    ReloadKeys,
+    KeysOpened(bool),
+    Shortcuts(Result<Vec<keys::bindings::Binding>, String>),
     /// Windows go to their tiles, and whoever moves them waits to hear that their pictures are up.
     Shift(isize, Vec<Move>, std::sync::mpsc::Sender<bool>),
     /// A window is to be minimised.
@@ -164,6 +167,7 @@ impl Msg {
             Msg::Tray(v) => Msg::Tray(v.clone()),
             Msg::Toast(e) => Msg::Toast(e.clone()),
             Msg::Prefs(p) => Msg::Prefs(p.clone()),
+            Msg::Shortcuts(keys) => Msg::Shortcuts(keys.clone()),
             Msg::Pins(p) => Msg::Pins(p.clone()),
             Msg::Leave => Msg::Leave,
             Msg::Write(done) => Msg::Write(done.clone()),

@@ -127,7 +127,7 @@ The [guide](docs/guide.md) goes through all of it.
 | <kbd>Alt</kbd>+<kbd>Tab</kbd>, then arrows, <kbd>Del</kbd>, <kbd>Esc</kbd> | Choose a window, close it, or change nothing |
 
 If another program has <kbd>Alt</kbd>+<kbd>Space</kbd>, it is <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd>. While Suave only runs beside the
-taskbar, that is its only key, and the others do what they always did. All of them are on the [shortcuts](docs/shortcuts.md) page.
+taskbar, that is its only key by default. [Change shortcuts](docs/shortcuts.md#change-shortcuts) in `keys.toml` from the shortcuts list.
 Click the **×** at the far end of the bar to quit Suave on all screens and bring back the Windows taskbar.
 
 ## Light
