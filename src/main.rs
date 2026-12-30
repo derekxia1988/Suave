@@ -159,7 +159,7 @@ fn main() {
                     return;
                 }
                 if said("--quit") && setup::is_installed_one(other) {
-                    eprintln!("Suave is the shell of this computer and stays. To start it anew: suave.exe --restart . To remove it: suave.exe --uninstall");
+                    eprintln!("To quit installed Suave, click the cross at the end of the bar. To start it anew: suave.exe --restart . To remove it: suave.exe --uninstall");
                     std::process::exit(1);
                 }
                 return win::ask_other(other, said("--quit"));

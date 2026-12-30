@@ -166,7 +166,7 @@ impl Desk {
             WM_SYSCOMMAND if [SC_CLOSE, SC_KEYMENU].contains(&(w as u32 & 0xFFF0)) => return Some(0),
             WM_CLOSE | WAKE => return Some(0),
             SHOW => Ev::Show,
-            // An installed one is the shell, and only goes when it is removed.
+            // An installed one can be closed from the bar, but not by another program's quit message.
             QUIT if crate::setup::installed() => return Some(0),
             QUIT => Ev::Quit,
             RESTART if ears => Ev::Restart,

@@ -175,6 +175,7 @@ pub enum Id {
     Island,
     /// One of the pictures at the right end of the bar, with the page it opens.
     Status(Page),
+    Quit,
     /// How busy the computer is.
     Load,
     /// The weather in the bar; where a town is typed, and those that are offered.
@@ -3161,6 +3162,7 @@ impl Shell {
         };
         match id {
             Id::Logo => self.show(Some(Panel::Start)),
+            Id::Quit => self.leave(),
             Id::Load => self.quick(Page::Load),
             Id::Weather => self.quick(Page::Weather),
             Id::TownField => self.diary.typing = Some(crate::agenda::Typing::Town),

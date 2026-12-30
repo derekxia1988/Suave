@@ -51,6 +51,7 @@ From left to right:
 | Network, Bluetooth, sound | Each opens its page of [quick settings](#quick-settings). The wheel on the speaker changes the volume. The Bluetooth sign is there while Bluetooth is on |
 | Bell | Your [notifications](#notifications), with a dot when something came |
 | Sliders | [Quick settings](#quick-settings) |
+| × | Quit Suave on all screens and bring back the Windows taskbar. An installed copy starts again at the next sign-in |
 
 Most of these can be turned off in [settings, *Bar*](settings.md#bar). The sliders stay, as the way back to the settings.
 

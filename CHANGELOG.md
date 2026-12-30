@@ -2,6 +2,10 @@
 
 Each version has its own section. It becomes the text of its release, and Suave shows its first lines before it updates, so the lines are short.
 
+## Unreleased
+
+- Click the cross at the end of the bar to quit Suave and bring back the Windows taskbar.
+
 ## 0.8.0
 
 - **Night light**: a tile in quick settings makes every screen warmer, a slider says how much, and it can come on by itself in the evening

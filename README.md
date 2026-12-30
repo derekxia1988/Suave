@@ -128,6 +128,7 @@ The [guide](docs/guide.md) goes through all of it.
 
 If another program has <kbd>Alt</kbd>+<kbd>Space</kbd>, it is <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd>. While Suave only runs beside the
 taskbar, that is its only key, and the others do what they always did. All of them are on the [shortcuts](docs/shortcuts.md) page.
+Click the **×** at the far end of the bar to quit Suave on all screens and bring back the Windows taskbar.
 
 ## Light
 

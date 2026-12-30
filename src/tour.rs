@@ -5227,6 +5227,25 @@ impl Tour {
                 .chain(mix("mix-right", |s| s.set(Opt::Side, 3)))
                 .chain(items()),
         );
+        steps.extend([
+            Round("quit"),
+            Now(|s| {
+                s.turn(None, false);
+                lit(s, true);
+            }),
+            Wait(1200),
+            Check("Quit follows the sliders at the far end", |s| {
+                let along = |id| s.bar_at.of(s.screen(), middle(s, &id)).0;
+                there(s, Id::Quit) && along(Id::Quit) > along(Id::Status(Page::Main))
+            }),
+            Now(|s| rest_over(s, Id::Quit)),
+            Wait(500),
+            Shot("quit-dark"),
+            Now(|s| lit(s, false)),
+            Wait(800),
+            Shot("quit-light"),
+            Check("Quit lets the bar leave", |s| s.bar_in.goal > 0.0 && s.poke(&Id::Quit) && s.bar_in.goal == 0.0),
+        ]);
         let mut round = "";
         let mut steps: Vec<Do> = steps
             .into_iter()

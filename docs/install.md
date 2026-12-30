@@ -63,7 +63,8 @@ If the new program does not start, everything is put back as it was, the older v
 | Pins | The first time, the pins of your taskbar are copied into Suave's own list. Those of Windows stay as they are |
 
 A second, small copy of the program, the guard, watches the first one, and the first one watches the guard: whichever ends is started
-again. `--quit` does not end an installed Suave; [removing it](#remove) does. No file of Windows is changed or deleted, and nothing is
+again after a crash. Click **×** at the end of the bar to quit both until you start Suave or sign in again.
+`--quit` only ends a copy you are trying out. No file of Windows is changed or deleted, and nothing is
 loaded into other programs.
 
 Suave does not appear in the list of installed apps in the settings of Windows. Remove it with the lines [below](#remove).

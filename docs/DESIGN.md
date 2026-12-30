@@ -201,7 +201,7 @@ a path.
   (`base/shortcuts`) is held to the hook by tests: a new key without a line fails them, and so does a line the hook would not answer.
 - **The guard** is the same program with one argument. It loads nothing but what it needs to sleep. Suave and the guard watch each other:
   the guard waits for the end of the process, Suave for a mutex the guard holds. Neither has started the other directly, so ending one
-  with its whole tree leaves the other. The guard never gives the taskbar back: that is for the installer alone.
+  with its whole tree leaves the other. When somebody quits from the bar, Suave returns the taskbar and tells the guard to go too.
 
 ## The windows of other programs
 

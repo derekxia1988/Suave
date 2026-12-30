@@ -480,6 +480,7 @@ impl Shell {
             Tongue,
             /// Somebody listens or looks.
             Dot,
+            Quit,
         }
         let t = self.theme;
         let n = &self.net;
@@ -518,7 +519,9 @@ impl Shell {
             seats.push((Seat::Page(Page::News, i::BELL), SEAT));
         }
         // This one stays whatever is chosen: it is the way back to the settings.
+        let main = seats.len();
         seats.push((Seat::Page(Page::Main, i::SLIDERS), SEAT));
+        seats.push((Seat::Quit, SEAT));
         let long = self.bar_at.length(self.screen());
         let (_, last) = self.ends_at();
         let left = long - last - seats.iter().map(|s| s.1).sum::<f32>();
@@ -526,7 +529,7 @@ impl Shell {
         let starts: Vec<f32> = seats.iter().scan(left, |at, s| Some(std::mem::replace(at, *at + s.1))).collect();
         // The light under them glides to the page that is open.
         let on = self.quick_in.x;
-        let here = seats.iter().position(|s| matches!(s.0, Seat::Page(p, _) if p == self.page)).unwrap_or(seats.len() - 1);
+        let here = seats.iter().position(|s| matches!(s.0, Seat::Page(p, _) if p == self.page)).unwrap_or(main);
         let goal = starts[here] + SEAT / 2.0;
         if on < 0.02 {
             self.tab.set(goal);
@@ -541,13 +544,15 @@ impl Shell {
             Seat::Battery(_) => Id::Battery,
             Seat::Tongue => Id::Tongue,
             Seat::Dot => Id::Listening,
+            Seat::Quit => Id::Quit,
         };
         for (k, (seat, wide)) in seats.iter().enumerate() {
             let (hot, down) = self.feel(&id(seat));
             // As large as it is when it is lit; what is longer than one picture has its own length.
             let long = if *wide == SEAT && self.style.bar.floats() { high } else { wide - 2.0 };
             let behind = self.seat(starts[k] + (wide - long) / 2.0 + down * 1.5, long - down * 3.0, high - down * 3.0);
-            self.g.fill(behind, 17.0, t.raised.faint(hot));
+            let shade = if matches!(seat, Seat::Quit) { t.warn } else { t.raised };
+            self.g.fill(behind, 17.0, shade.faint(hot));
         }
         // Above the shade of the pointer, which mostly rests on what was just clicked.
         // On a piece that floats it stays a circle: the last one stands in the round corner, and anything square would reach out of it.
@@ -564,7 +569,11 @@ impl Shell {
                         let some = self.anim(&Id::News, 4, (self.whole.unseen > 0) as u8 as f32, false);
                         self.g.fill(rect(x + 7.0 - 3.5 * some, y - 7.0 - 3.5 * some, 7.0 * some, 7.0 * some), 3.5, t.accent.mix(t.on_accent, near));
                     }
-                    end = if page == Page::Main { last - self.lift() } else { 0.0 };
+                }
+                Seat::Quit => {
+                    let (hot, _) = self.feel(&Id::Quit);
+                    self.g.icon(i::CROSS, (x, y), 12.0, t.text.mix(t.on_accent, hot));
+                    end = last - self.lift();
                 }
                 Seat::Battery(b) => self.draw_battery(b, starts[k], wide),
                 Seat::Tongue => self.draw_tongue((x, y)),

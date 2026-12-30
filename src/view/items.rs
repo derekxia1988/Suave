@@ -103,6 +103,7 @@ impl Shell {
     /// What is said of a picture in the bar while the pointer rests on it.
     fn said_of(&self, id: &Id) -> String {
         match id {
+            Id::Quit => "Quit Suave".into(),
             Id::Battery => self.items.battery.map(battery::words).unwrap_or_default(),
             Id::Tongue => self.tongue_now().map_or_else(String::new, |t| format!("{} \u{b7} {}", t.name, t.keys)),
             Id::Listening => {
@@ -117,12 +118,15 @@ impl Shell {
     /// Like the name under an icon of the dock: a small plate beyond the bar, beside its picture.
     pub(super) fn draw_tip(&mut self) {
         let t = self.theme;
-        for id in [Id::Battery, Id::Tongue, Id::Listening, Id::Status(Page::News)] {
+        for id in [Id::Battery, Id::Tongue, Id::Listening, Id::Status(Page::News), Id::Quit] {
             let Some(at) = self.spots.iter().find(|s| s.0 == id).map(|s| s.1) else { continue };
             let on = self.open.is_none() && self.down.is_none() && self.mouse.is_some() && self.hot.as_ref() == Some(&id);
             let seen = self.anim(&id, 8, on as u8 as f32, false);
+            if seen < 0.01 {
+                continue;
+            }
             let words = self.said_of(&id);
-            if seen < 0.01 || words.is_empty() {
+            if words.is_empty() {
                 continue;
             }
             let (bar, screen) = (self.bar_at, self.screen());

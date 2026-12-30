@@ -91,6 +91,7 @@ pictures before you share them.
 | `shapes`, `islands`, `mixed`, `ends` | The bar and the dock in every shape, mixed ones, and what stands at the end of an island |
 | `together`, `upright` | The bar and the dock at one side, lying and upright |
 | `sheet` | The sheet of shortcuts, searched and scrolled |
+| `quit` | The last button on the bar in dark and light, and a click to quit |
 | `overview` | All desktops with made-up windows |
 | `settings` | Every page, the looks, the sliders, saving and loading a look |
 | `update` | The About page through looking, finding, fetching and failing |

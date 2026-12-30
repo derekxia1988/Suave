@@ -66,9 +66,9 @@ effects and transparency settings of Windows are followed.
 **Other languages?**
 Its own words are English only.
 
-**Why is there no button to quit?**
-While it is installed it is your shell, and there is nothing else to go to. Whoever ends it, for instance in the Task Manager, gets it
-back at once. `suave.exe --restart` starts it anew, and [removing it](install.md#remove) is the way out.
+**How do I quit?**
+Click **×** at the end of the bar. Suave closes on every screen and gives Windows its taskbar back. Your settings stay.
+An installed copy starts again at the next sign-in. To stop that too, [remove it](install.md#remove).
 
 **Why Rust?**
 What it gives is one native program of less than 3 MB that needs no runtime installed beside it.

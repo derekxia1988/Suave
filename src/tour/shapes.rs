@@ -38,7 +38,7 @@ fn on_their_pieces(s: &mut Shell) -> bool {
     let out: Vec<_> = s
         .spots
         .iter()
-        .filter(|p| matches!(p.0, Id::Status(_) | Id::Desk(_) | Id::NewDesk | Id::Load))
+        .filter(|p| matches!(p.0, Id::Status(_) | Id::Quit | Id::Desk(_) | Id::NewDesk | Id::Load))
         .filter(|(_, r)| {
             let (along, _) = bar.of(screen, r.middle());
             !all.iter().any(|(a, b)| along >= *a - 1.0 && along <= *b + 1.0)
