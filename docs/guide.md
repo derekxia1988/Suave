@@ -42,7 +42,7 @@ From left to right:
 | Part | What it does |
 |---|---|
 | The mark | Opens the search |
-| The dots | Your desktops. Click one to go there, turn the wheel to step through them, click the plus for a new one. A right or middle click shows [all of them](#all-desktops-at-once) |
+| The dots (optional) | Turn on *Desktops* in *Settings* → *Bar*. Click a dot to switch desktops, turn the wheel to step through them or click the plus for a new one. A right or middle click shows [all of them](#all-desktops-at-once) |
 | The title | The window in front |
 | Time and date | Opens the [home panel](#the-home-panel). While a timer or the stopwatch runs, its time stands here too |
 | Icons of the notification area | Once Suave is installed. Those you chose in Windows to be always visible, with the clicks and menus of their own programs. The others are behind the small arrow |
@@ -304,7 +304,7 @@ again.
 
 ![All desktops side by side, each with its windows, shown here as plain boxes, and a button for a new desktop](images/desktops.webp)
 
-<kbd>Win</kbd>+<kbd>Tab</kbd>, or a right or middle click on the dots. In daily use the boxes hold live pictures of your windows;
+Press <kbd>Win</kbd>+<kbd>Tab</kbd> or, if the desktop dots are on, right or middle click them. In daily use the boxes hold live pictures of your windows;
 the picture above has stand-ins.
 
 - Click a desktop or a window to go there.

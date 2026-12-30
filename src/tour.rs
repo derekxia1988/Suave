@@ -2449,7 +2449,10 @@ impl Tour {
             Dress("dusk"),
             Wait(1500),
             Part("overview"),
-            Now(|s| many(s, 3)),
+            Now(|s| {
+                s.prefs.desktops = true;
+                many(s, 3);
+            }),
             Wait(70),
             Shot("40-over-mid"),
             Wait(900),
@@ -2859,6 +2862,9 @@ impl Tour {
             // The bar.
             Check("to the bar again", |s| s.poke(&Id::Go(Page::Bar))),
             Wait(900),
+            Check("desktop buttons are off by default and can be turned on", |s| {
+                !s.prefs.desktops && !s.spots.iter().any(|p| matches!(p.0, Id::Desk(_) | Id::NewDesk)) && set(s, Opt::Desktops, 0) && s.prefs.desktops
+            }),
             Check("everything in the bar can be turned off", |s| {
                 let all = [Opt::Mark, Opt::Desktops, Opt::Title, Opt::Meters, Opt::Memory, Opt::Network, Opt::Sound, Opt::Bell, Opt::Date];
                 all.iter().all(|o| set(s, *o, 0)) && !s.prefs.mark && !s.prefs.date && !s.prefs.meters

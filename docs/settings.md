@@ -53,7 +53,7 @@ as made. *Glass* is frosted liquid glass with round corners. *Ink* is dark, mute
 | Screens | `screens` | Which screens have a bar and a dock. Shown while there is more than one screen | All of them, The main one (`every`, `main`) | All of them |
 | Height | `bar-height` | How high the bar is, or how wide at a side | 36 to 56 | 44 |
 | Mark | `mark` | The mark at the left, which opens the search | on, off | on |
-| Desktops | `desktops` | The dots | on, off | on |
+| Desktops | `desktops` | The dots and the button for a new desktop | on, off | off |
 | Window title | `title` | The title of the window in front | on, off | on |
 | Processor | `meters` | The ring for the processor | on, off | on |
 | Memory | `memory` | The ring for the memory | on, off | on |
@@ -253,7 +253,7 @@ its settings while you edit, and start it anew right after:
 | `frame` | number | 0 to 20 | 10.0 |
 | `pace` | number | 0.55 to 3.0 | 1.0 |
 | `mark` | true or false | | true |
-| `desktops` | true or false | | true |
+| `desktops` | true or false | | false |
 | `title` | true or false | | true |
 | `date` | true or false | | true |
 | `dated` | word | `"day-month"`, `"month"`, `"day"`, `"slash"`, `"us"`, `"iso"` | `"day-month"` |

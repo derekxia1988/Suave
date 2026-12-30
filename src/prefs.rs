@@ -531,7 +531,7 @@ impl Default for Prefs {
             bar_side: Default::default(),
             bar_height: BAR_HEIGHT.1,
             mark: true,
-            desktops: true,
+            desktops: false,
             title: true,
             date: true,
             dated: Default::default(),
