@@ -1,7 +1,6 @@
 name: release
 
-# A tag such as v0.2.0 makes a release. It has to be the version in Cargo.toml. It is published with the token RELEASE_TOKEN of the
-# maintainer, so that it stands under their name. Without that secret only the files are built.
+# A tag such as v0.8.1 makes a release. Only the job that publishes it may write to the repository.
 on:
   push:
     tags: ['v*']
@@ -22,8 +21,9 @@ jobs:
       - name: The tag is the version
         shell: pwsh
         run: |
-          $version = ((cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq 'suave').version
-          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "The tag is $env:GITHUB_REF_NAME, but Cargo.toml says $version." }
+          $package = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq 'suave'
+          if ($env:GITHUB_REF_NAME -ne "v$($package.version)") { throw "The tag is $env:GITHUB_REF_NAME, but Cargo.toml says $($package.version)." }
+          if ($package.repository -ne "https://github.com/$env:GITHUB_REPOSITORY") { throw 'The updater points at another repository.' }
       - run: cargo test --locked --features tour
       - run: cargo build --locked --release --bin suave
       - name: Pack
@@ -55,27 +55,22 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # Has the token of the maintainer, and runs nothing but the script that publishes.
   publish:
     needs: build
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:
-      contents: read
-    env:
-      GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+      contents: write
     steps:
-      - if: env.GH_TOKEN == ''
-        run: echo "::warning::There is no secret RELEASE_TOKEN, so nothing was published. Run .github/release.ps1 by hand."
-      - if: env.GH_TOKEN != ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: env.GH_TOKEN != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: suave
           path: out
-      - if: env.GH_TOKEN != ''
+      - name: Publish
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: ./.github/release.ps1 $env:GITHUB_REF_NAME -Built out -Run $env:GITHUB_RUN_ID

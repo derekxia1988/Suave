@@ -131,19 +131,23 @@ settings of Windows.
 
 ## A release
 
-1. Set the version in `Cargo.toml` and give it a section in [CHANGELOG.md](../CHANGELOG.md). Suave shows its first lines before it
+1. Set the version in `Cargo.toml` and `Cargo.lock` and give it a section in [CHANGELOG.md](../CHANGELOG.md). Suave shows its first lines before it
    updates, so keep the lines short.
 2. Write the details into `.github/releases/<version>.md`: see [what belongs there](../.github/releases/README.md).
-3. Push a tag `v` with the same version, such as `v0.4.0`. The workflow [release.yml](../.github/workflows/release.yml)
-   checks that tag and `Cargo.toml` agree, runs the tests, builds the files and publishes them.
-4. It publishes under the maintainer's name with the secret `RELEASE_TOKEN`: a fine-grained token for this repository alone, with
-   *Contents: read and write*. Without it only the files are built, and this publishes them by hand (`-Preview` only shows the text):
+3. Check that Actions is enabled in the fork. Commit the changes and push `main` first so the install line finds the new script.
+   Push the matching tag on the same commit.
 
    ```powershell
-   pwsh .github/release.ps1 v0.4.0
+   git push origin main
+   git tag v0.8.1
+   git push origin v0.8.1
    ```
 
-   The script checks the SHA-256, makes a draft with `suave.exe`, `suave.exe.sha256` and `CHANGELOG.md`, and publishes it.
+4. [release.yml](../.github/workflows/release.yml) checks the tag and repository against `Cargo.toml`, runs the tests and builds
+   the files. Only the job that publishes has write access, through the built-in `GITHUB_TOKEN`. It checks the SHA-256, makes a
+   draft with `suave.exe`, `suave.exe.sha256` and `CHANGELOG.md`, and publishes it.
+
+To read the release text after a successful run, use `pwsh .github/release.ps1 v0.8.1 -Preview` with the GitHub CLI signed in.
 
 A tag with a hyphen, such as `v0.4.0-beta`, becomes a pre-release, which the updater and the install line do not take.
 

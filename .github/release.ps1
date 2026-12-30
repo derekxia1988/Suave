@@ -1,16 +1,21 @@
-# Publishes the release of a tag under the name of whoever is signed in to gh, from the files that the workflow release.yml has built.
+# Publishes the release of a tag from the files that the workflow release.yml has built.
 # The workflow does it by itself, with -Built and -Run. By hand:
-#   pwsh .github/release.ps1 v0.4.0            publish it
-#   pwsh .github/release.ps1 v0.4.0 -Preview   only show its text
+#   pwsh .github/release.ps1 v0.8.1            publish it
+#   pwsh .github/release.ps1 v0.8.1 -Preview   only show its text
 param([Parameter(Mandatory)][ValidatePattern('^v\d+\.\d+\.\d+(-[\w.]+)?$')][string] $Tag, [switch] $Preview, [string] $Built, [string] $Run)
 $ErrorActionPreference = 'Stop'
-$repo = 'VoxDroid/Suave'
+$repo = 'derekxia1988/Suave'
 $page = "https://github.com/$repo"
 function Check([string] $what) { if ($LASTEXITCODE) { throw "$what did not work." } }
 
-$who = gh api user -q .login; Check 'Asking who is signed in'
-if ($who -ne 'VoxDroid') { throw "gh is signed in as $who. Releases are published by VoxDroid." }
+if ($env:GITHUB_ACTIONS -eq 'true') {
+    if ($env:GITHUB_REPOSITORY -ne $repo) { throw "Only $repo can publish this build." }
+} elseif (-not $Preview) {
+    $who = gh api user -q .login; Check 'Asking who is signed in'
+    if ($who -ne $repo.Split('/')[0]) { throw "Sign in to gh as the owner of $repo." }
+}
 $commit = gh api "repos/$repo/commits/$Tag" -q .sha; Check "Looking for $Tag"
+if ($env:GITHUB_ACTIONS -eq 'true' -and $commit -ne $env:GITHUB_SHA) { throw "$Tag has moved since the build started." }
 $from = if ($Run) { $Run } else { (gh run list --repo $repo --workflow release.yml --commit $commit --json databaseId,conclusion,headBranch | ConvertFrom-Json |
     Where-Object { $_.headBranch -eq $Tag -and $_.conclusion -eq 'success' } | Select-Object -First 1).databaseId }
 if (-not $from) { throw "There is no finished build of $Tag." }
@@ -22,6 +27,8 @@ try {
     if ((Get-Content "$out/suave.exe.sha256" -Raw).Trim() -ne "$hash  suave.exe") { throw 'suave.exe is not the file that was built.' }
     $size = '{0:0.0} MB' -f ((Get-Item "$out/suave.exe").Length / 1e6)
     $before = gh release list --repo $repo --limit 20 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' | Where-Object { $_ -ne $Tag } | Select-Object -First 1
+    Check 'Looking for the previous release'
+    $changes = if ($before) { " · [All changes since $before]($page/compare/$before...$Tag)" }
     $details = if (Test-Path "$out/details.md") { (Get-Content "$out/details.md" -Raw).Trim() } elseif ($Preview) { '*(details)*' } else { throw 'The build has no details.md.' }
     $text = @"
 ## What is new
@@ -38,7 +45,7 @@ Paste this into PowerShell. It asks before it changes anything, needs no adminis
 irm https://raw.githubusercontent.com/$repo/main/install.ps1 | iex
 ``````
 
-If you have Suave already, *Settings*, *About* updates it too. [Install, update and remove]($page/blob/$Tag/docs/install.md) has every step,
+Once you have this fork, *Settings*, *About* updates it too. [Install, update and remove]($page/blob/$Tag/docs/install.md) has every step,
 also how to go back.
 
 ## Good to know
@@ -61,7 +68,7 @@ SHA-256 of ``suave.exe``: ``$hash``
 
 Built by [this run]($page/actions/runs/$from) from [$($commit.Substring(0, 7))]($page/commit/$commit).
 
-[Guide]($page/blob/$Tag/docs/guide.md) · [Settings]($page/blob/$Tag/docs/settings.md) · [Shortcuts]($page/blob/$Tag/docs/shortcuts.md) · [Troubleshooting]($page/blob/$Tag/docs/troubleshooting.md) · [All changes since $before]($page/compare/$before...$Tag)
+[Guide]($page/blob/$Tag/docs/guide.md) · [Settings]($page/blob/$Tag/docs/settings.md) · [Shortcuts]($page/blob/$Tag/docs/shortcuts.md) · [Troubleshooting]($page/blob/$Tag/docs/troubleshooting.md)$changes
 "@
     if ($Preview) { return $text }
     [IO.File]::WriteAllText("$out/text.md", "$text`n")

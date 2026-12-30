@@ -23,7 +23,7 @@ jobs:
       - name: Look at the scripts
         shell: powershell
         run: |
-          foreach ($f in 'install.ps1', 'uninstall.ps1') {
+          foreach ($f in 'install.ps1', 'uninstall.ps1', '.github/release.ps1') {
             $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD\$f", [ref]$null, [ref]$errors)
             if ($errors) { $errors | Out-String | Write-Host; exit 1 }
