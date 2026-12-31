@@ -687,6 +687,7 @@ fn run(commands: Receiver<Cmd>, post: Post<Sound>) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 

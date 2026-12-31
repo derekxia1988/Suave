@@ -66,6 +66,17 @@ pub enum Act {
     Pin,
     Close,
 }
+/// What can be done with one of the two places at the end of the dock, or with a file of the stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum End {
+    Open,
+    /// The folder a file is in, with the file marked.
+    Show,
+    Copy,
+    /// The Recycle Bin, which asks first.
+    Empty,
+    Remove,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Row {
     /// The picture and the name of the app.
@@ -79,16 +90,20 @@ pub enum Row {
     /// A line of the menu of the bar, and one keyboard layout in its list.
     Bar(Deed),
     Tongue(usize),
+    /// How much is in the Recycle Bin, and what can be done with it or with the stack.
+    Note,
+    Place(End),
 }
 impl Row {
     pub fn chooses(self) -> bool {
-        matches!(self, Row::Recent(_) | Row::Window(_) | Row::Act(_) | Row::Bar(_) | Row::Tongue(_))
+        matches!(self, Row::Recent(_) | Row::Window(_) | Row::Act(_) | Row::Bar(_) | Row::Tongue(_) | Row::Place(_))
     }
     fn height(self) -> f32 {
         match self {
             Row::Head => 40.0,
             Row::Name(_) => 28.0,
-            Row::Recent(_) | Row::Window(_) | Row::Act(_) | Row::Bar(_) => 34.0,
+            Row::Recent(_) | Row::Window(_) | Row::Act(_) | Row::Bar(_) | Row::Place(_) => 34.0,
+            Row::Note => 24.0,
             // The language, and the keyboard below it.
             Row::Tongue(_) => 44.0,
             Row::Gap => 10.0,
@@ -105,7 +120,7 @@ pub struct Offer {
     /// It is a folder, a file or a shortcut: its place can be opened.
     pub place: bool,
 }
-pub const MENU: f32 = 300.0;
+pub const MENU: f32 = 310.0;
 const MOST_RECENT: usize = 6;
 const MOST_WINDOWS: usize = 8;
 const FEW: usize = 3;
@@ -151,18 +166,20 @@ pub fn menu(o: &Offer, deep: f32) -> Vec<Row> {
     }
 }
 pub fn tall(rows: &[Row]) -> f32 {
-    EDGE + rows.iter().map(|r| r.height()).sum::<f32>() + FOOT
+    EDGE + AIR + rows.iter().map(|r| r.height()).sum::<f32>() + FOOT + AIR / 2.0
 }
+/// Between the lines of a menu and its sides, and above the first: its corners are round, and nothing may come close to them.
+const AIR: f32 = 6.0;
 /// From the upper left corner of the bud.
 pub fn places(rows: &[Row]) -> Vec<Rect> {
     places_in(rows, MENU)
 }
 /// The same in a menu of another width.
 pub fn places_in(rows: &[Row], wide: f32) -> Vec<Rect> {
-    let mut y = EDGE;
+    let mut y = EDGE + AIR;
     rows.iter()
         .map(|r| {
-            let at = rect(EDGE - 2.0, y, wide - 2.0 * EDGE + 4.0, r.height());
+            let at = rect(EDGE - 2.0 + AIR, y, wide - 2.0 * (EDGE - 2.0 + AIR), r.height());
             y += r.height();
             at
         })
@@ -245,6 +262,7 @@ pub fn drop_place(others: &[f32], x: f32) -> usize {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]
@@ -291,7 +309,7 @@ mod tests {
         let bare = menu(&Offer::default(), 2000.0);
         assert_eq!(bare, [Row::Head, Row::Gap, Row::Act(Act::New), Row::Act(Act::Pin)]);
         let at = places(&all);
-        assert!(at.windows(2).all(|w| w[0].bottom() == w[1].y) && at.last().map(|r| r.bottom() + FOOT) == Some(tall(&all)));
+        assert!(at.windows(2).all(|w| w[0].bottom() == w[1].y) && at.last().map(|r| r.bottom() + FOOT + AIR / 2.0) == Some(tall(&all)));
     }
     #[test]
     fn the_arrows_go_round_the_lines_that_can_be_chosen() {

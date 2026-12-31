@@ -181,6 +181,7 @@ pub fn wind(kmh: f32, miles: bool) -> String {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub mod tests {
     use super::*;
     /// As the service answers, but shorter and made up.
@@ -252,5 +253,25 @@ pub mod tests {
         assert_eq!([sky(0).1, sky(3).1, sky(63).1, sky(73).1, sky(95).1, sky(200).1], ["Clear", "Cloudy", "Rain", "Snow", "Thunderstorm", "Cloudy"]);
         assert_eq!([degrees(-0.3, false), degrees(21.6, false), degrees(21.6, true)], ["0\u{b0}", "22\u{b0}", "71\u{b0}"]);
         assert_eq!([wind(18.9, false), wind(18.9, true)], ["19 km/h", "12 mph"]);
+    }
+    #[test]
+    fn a_spoilt_answer_about_the_weather_gives_nothing_wild() {
+        use crate::base::chaos::Dice;
+        let mut d = Dice::new(10);
+        let mut read_some = 0;
+        for _ in 0..6000 {
+            let text = String::from_utf8_lossy(&d.spoilt(ANSWER.as_bytes())).into_owned();
+            let Some(f) = read(&text) else { continue };
+            read_some += 1;
+            let sane = |v: f32| v.is_finite() && v.abs() <= 100.0;
+            assert!(sane(f.now.warmth) && sane(f.now.feels) && (0.0..=100.0).contains(&f.now.damp) && (0.0..=500.0).contains(&f.now.wind) && f.now.code <= 99, "{text}");
+            assert!(f.ahead.abs() <= 86_400);
+            assert!(f.hours.iter().all(|h| sane(h.warmth) && (0.0..=1.0).contains(&h.wet)) && f.hours.windows(2).all(|w| w[0].at <= w[1].at), "{text}");
+            assert!(f.days.iter().all(|d| sane(d.low) && sane(d.high) && d.low <= d.high) && f.days.windows(2).all(|w| w[0].at <= w[1].at), "{text}");
+            // And what is drawn from it can be asked for.
+            let now = f.hours.first().map_or(0, |h| h.at);
+            assert!(f.coming(now).count() <= f.hours.len() && f.ahead_of(now).count() <= f.days.len());
+        }
+        assert!(read_some > 500, "most of them were still read: {read_some}");
     }
 }

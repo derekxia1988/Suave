@@ -83,15 +83,29 @@ impl Shell {
         } else {
             format!("{open} left")
         };
-        if open < all && !self.planner.unread {
-            let id = Id::ClearDone;
+        // What can be done with the whole list, from the right.
+        let clear = (open < all).then_some((Id::ClearDone, "Clear done"));
+        let bring = (!self.planner.removed.is_empty()).then_some((Id::BringTask, "Bring it back"));
+        let deeds: Vec<(Id, &str)> = clear.into_iter().chain(bring).filter(|_| !self.planner.unread).collect();
+        let none = deeds.is_empty();
+        let mut right = r.right();
+        let both = deeds.len() > 1;
+        for (id, words) in deeds {
             let (hot, down) = self.feel(&id);
-            let wide = self.g.width("Clear done", 12.5, 600).ceil() + 22.0;
-            let b = rect(r.right() - wide, r.y, wide, 28.0);
+            // Beside the other, bringing back is only its arrow, or the two would lie on the name of the list.
+            let arrow = both && id == Id::BringTask;
+            let wide = if arrow { 28.0 } else { self.g.width(words, 12.5, 600).ceil() + 22.0 };
+            let b = rect(right - wide, r.y, wide, 28.0);
             self.g.fill(b.inset(down, down), 14.0, t.raised.mix(t.higher, hot));
-            self.g.text("Clear done", b, 12.5, 600, t.text, Centre);
+            if arrow {
+                self.g.icon(i::UNDO, b.middle(), 13.0, t.text);
+            } else {
+                self.g.text(words, b, 12.5, 600, t.text, Centre);
+            }
             self.spot(&id, b);
-        } else if open > 0 || self.planner.unread {
+            right = b.x - 6.0;
+        }
+        if none && (open > 0 || self.planner.unread) {
             self.g.text(&say, rect(r.x + 60.0, r.y, r.w - 68.0, 28.0), 12.5, 500, t.dim, Right);
         }
         self.part(p, 3, (0.0, -6.0));

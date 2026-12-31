@@ -429,6 +429,7 @@ pub fn from_bitmap(b: HBITMAP) -> Option<Picture> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use windows::Win32::UI::WindowsAndMessaging::{CreateIcon, DestroyIcon, LoadIconW, IDI_APPLICATION};

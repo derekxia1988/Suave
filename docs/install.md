@@ -161,6 +161,9 @@ which had kept something of the window you installed it from. Use the install li
 
 Ways 2 and 3 fetch over https from GitHub only, compare the SHA-256 and the version, and never go to an older version.
 
+After an update a short note says which version runs now and what changed first; click it for the page of that release. Should an
+update from *About* fail after the old copy was already ended, the old one comes back and says why.
+
 When you run `suave.exe` with `--update`, `--install` or `--uninstall` yourself, PowerShell gives the prompt back at once and the
 lines of Suave follow. Wait for the last one, and do not close the window before it: that would end the work half done.
 

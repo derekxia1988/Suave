@@ -106,6 +106,7 @@ impl Shell {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::os::vitals::{Card, Drive, Memory};

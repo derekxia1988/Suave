@@ -7,7 +7,8 @@ use crate::desk::Desks;
 use crate::newer::Step;
 use crate::os::picture::{self, Picture};
 use crate::os::{
-    apps, asked, explorer, feeds, files, gauges, jump, keys, light, media, net, night, paper, pick, power, session, sound, spawn, toast, tongue, tray, vitals, window, Post,
+    apps, asked, bin, downloads, explorer, feeds, files, gauges, glance, jump, keys, light, media, net, night, paper, pick, power, session, sound, spawn, toast, tongue, tray,
+    vitals, window, Post,
 };
 use crate::{ear, win};
 use std::cell::Cell;
@@ -17,10 +18,28 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// What is asked of the clipboard history of Windows.
+pub enum Clipping {
+    List,
+    /// The one of this name back onto the clipboard.
+    Put(String),
+    Remove(String),
+    Clear,
+}
 pub enum Msg {
+    /// The clipboard history, as Windows has it.
+    Clips(crate::os::history::History),
+    /// Whether one of it is on the clipboard now.
+    ClipPut(bool),
     Windows(window::Change),
     Apps(apps::Catalogue),
     Icon(String, Option<Picture>),
+    /// The newest downloads, the small picture of one of them, and what is in the Recycle Bin.
+    Downloads(downloads::Listing),
+    Thumb(String, u64, Option<Picture>),
+    Bin(bin::State),
+    /// What Quick Look shows of a file.
+    Glance(Box<glance::Look>),
     Sound(sound::Sound),
     Track(Option<media::Track>),
     Net(net::Net),
@@ -38,6 +57,8 @@ pub enum Msg {
     Gauges(gauges::Gauges),
     /// The weather there, when it was asked for, or why it is not known.
     Weather(Spot, i64, Result<Arc<Forecast>, &'static str>),
+    /// Towns that were looked up for these words.
+    Towns(String, Result<Vec<Spot>, &'static str>),
     /// The wallpaper: its file, and the colour that stands for it.
     Paper(String, Option<Colour>),
     /// One of the wallpapers to choose from.
@@ -59,10 +80,14 @@ pub enum Msg {
     Shift(isize, Vec<Move>, std::sync::mpsc::Sender<bool>),
     /// A window is to be minimised.
     Small(isize),
+    /// A window somebody on another screen wants, which may be one that is down to show the desktop.
+    Wanted(isize),
     /// Windows tile now, or no longer: said where somebody is.
     Tiled(bool),
     /// How the look for a newer version goes, and whether nobody had asked for it just now.
     Update(Step, bool),
+    /// After a start of the installed copy: what there is to say about the last time Suave was put in its place.
+    Setup(Box<crate::newer::Since>),
     /// The to-do list as it stands in its file; nothing if it could not be read just now.
     Notes(Option<String>),
     /// What the loupe found.
@@ -132,6 +157,8 @@ pub enum Msg {
     /// A notification is put away, or all of them; and those there are have been seen.
     Away(Option<Box<toast::Toast>>),
     Seen,
+    /// Somebody has watched one come in: nothing is unread, and what hangs there stays.
+    Counted,
     /// The computer is to stay awake, or no longer.
     Awake(bool),
     /// For the tour: look at another head, or have it do something.
@@ -145,6 +172,8 @@ pub struct Word(pub u32, pub u32);
 pub enum Ask {
     List,
     Diary,
+    /// The button of the About page. The one that leads looks and fetches, so that it is done once.
+    Newer,
 }
 impl Msg {
     /// The same for another head. None for what is only for the one that asked, or that leads.
@@ -176,6 +205,8 @@ impl Msg {
             Msg::Clocks(t, w) => Msg::Clocks(*t, w.clone()),
             Msg::Hush => Msg::Hush,
             Msg::Seen => Msg::Seen,
+            Msg::Counted => Msg::Counted,
+            Msg::Update(s, quiet) => Msg::Update(s.clone(), *quiet),
             Msg::Awake(on) => Msg::Awake(*on),
             _ => return None,
         })
@@ -683,13 +714,23 @@ impl Services {
             l.tell(Msg::Weather(at, crate::shell::sky::greenwich(), got));
         });
     }
+    /// Somebody wants a town looked up that is not in our list.
+    pub fn towns(&self, text: String) {
+        if !self.discreet {
+            self.link.later("towns", move |l| {
+                let got = feeds::towns(&text);
+                l.tell(Msg::Towns(text, got));
+            });
+        }
+    }
     pub fn choose_mode(&self, mains: bool, m: power::Mode) {
         if !self.discreet {
             power::choose(mains, m, self.link.all().post(Msg::Power));
         }
     }
-    /// Turn the night light on or off, choose its warmth, or only see that it is as it was chosen; `itself`: it goes on in the evening.
-    pub fn night(&self, on: Option<bool>, warmth: Option<f32>, itself: bool) {
+    /// Turn the night light on or off, choose its warmth, or only see that it is as it was chosen; `itself`: it goes on in the evening,
+    /// at these hours.
+    pub fn night(&self, on: Option<bool>, warmth: Option<f32>, itself: Option<crate::base::sun::Hours>) {
         if !self.discreet {
             night::ask(on, warmth, itself, self.link.all().post(Msg::Night));
         }
@@ -772,6 +813,47 @@ impl Services {
         let link = self.link.clone();
         crate::os::feeds::choose(move |found| link.tell(Msg::Chosen(found)));
     }
+    /// Read the folder of the downloads and say what is newest in it, and after that the small pictures, but for those in `have`
+    /// with their times. A tour reads only a folder that it has made up.
+    pub fn downloads(&self, folder: Option<std::path::PathBuf>, have: Vec<(String, u64)>, px: u32) {
+        if self.discreet && folder.is_none() {
+            return;
+        }
+        self.link.later("downloads", move |l| {
+            let Some(folder) = folder.or_else(downloads::folder) else { return };
+            let listing = downloads::list(&folder);
+            let files = listing.files.clone();
+            l.tell(Msg::Downloads(listing));
+            for f in files.iter().filter(|f| downloads::has_thumb(f) && !have.iter().any(|h| h.0 == f.path && h.1 == f.at)) {
+                l.tell(Msg::Thumb(f.path.clone(), f.at, downloads::thumb(f, px)));
+            }
+        });
+    }
+    /// What Quick Look shows of this file: first what it says of itself, then its picture or its first lines.
+    pub fn glance(&self, path: String, px: u32) {
+        glance::want(&path);
+        self.link.later("glance", move |l| {
+            let about = glance::about(&path);
+            let tell = |content| l.tell(Msg::Glance(Box::new(glance::Look { about: about.clone(), content })));
+            tell(glance::Content::Waiting);
+            tell(glance::content(&about, px, || tell(glance::Content::Slow)));
+        });
+    }
+    /// What is in the Recycle Bin. A tour does not look: what somebody has thrown away is nobody's business.
+    pub fn bin(&self) {
+        if !self.discreet {
+            self.link.later("bin", |l| _ = bin::query().map(|s| l.tell(Msg::Bin(s))));
+        }
+    }
+    /// Empty it, and say what is in it then. Never on a tour.
+    pub fn empty_bin(&self) {
+        if !self.discreet {
+            self.link.later("bin", |l| {
+                files::empty_bin_here();
+                _ = bin::query().map(|s| l.tell(Msg::Bin(s)));
+            });
+        }
+    }
     pub fn ask_hibernate(&self) {
         self.link.later("power", |l| l.tell(Msg::Hibernate(session::can_hibernate())));
     }
@@ -789,6 +871,21 @@ impl Services {
     pub fn update(&self, work: impl FnOnce(&Link) + Send + 'static) {
         if !self.discreet {
             self.link.later("update", work);
+        }
+    }
+    /// The clipboard history. Never on a tour, and nowhere but to the one who asked.
+    pub fn clips(&self, what: Clipping) {
+        use crate::os::history;
+        if !self.discreet {
+            self.link.later("clips", move |l| {
+                match what {
+                    Clipping::List => {}
+                    Clipping::Put(id) => return l.tell(Msg::ClipPut(history::put_back(&id))),
+                    Clipping::Remove(id) => history::remove(&id),
+                    Clipping::Clear => history::clear(),
+                }
+                l.tell(Msg::Clips(history::list()));
+            });
         }
     }
     /// Never on a tour: what somebody had open lately is nobody's business.
@@ -863,6 +960,7 @@ impl Services {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]
@@ -872,6 +970,75 @@ mod tests {
             w.say(EAR, head, on, |on| said.borrow_mut().push((head, on)));
         }
         assert_eq!(said.into_inner(), [(0, true), (2, false), (0, true)]);
+    }
+    #[test]
+    fn what_all_heads_are_to_know_is_told_to_each_and_nothing_else() {
+        use crate::os::keys::Key;
+        let spot = || crate::base::towns::Spot { name: "Lisbon".into(), north: 38.7, east: -9.1 };
+        let (done, _) = channel();
+        let all = [
+            Msg::Windows(window::Change::Front),
+            Msg::Apps(Default::default()),
+            Msg::Sound(Default::default()),
+            Msg::Track(None),
+            Msg::Net(Default::default()),
+            Msg::Light(Some(0.5)),
+            Msg::Vitals(Default::default()),
+            Msg::Power(Default::default()),
+            Msg::Night(None),
+            Msg::Gauges(gauges::Gauges { graphics: 0.0, down: 0.0, up: 0.0 }),
+            Msg::Weather(spot(), 0, Err("not to be had")),
+            Msg::Paper(String::new(), None),
+            Msg::Bands([0.0; ear::BANDS]),
+            Msg::Tray(vec![]),
+            Msg::Toast(toast::Event::Refused),
+            Msg::Prefs(Default::default()),
+            Msg::Pins(vec![]),
+            Msg::Leave,
+            Msg::Write(done),
+            Msg::Loud,
+            Msg::Desk(2, 1),
+            Msg::Clocks(None, Default::default()),
+            Msg::Hush,
+            Msg::Seen,
+            Msg::Counted,
+            Msg::Update(crate::newer::Step::Rest, false),
+            Msg::Awake(true),
+        ];
+        for (n, m) in all.iter().enumerate() {
+            let twin = m.twin().unwrap_or_else(|| panic!("the other screens do not hear of number {n}"));
+            assert_eq!(std::mem::discriminant(&twin), std::mem::discriminant(m), "{n}");
+        }
+        // For the one that asked, or for the one that leads: told twice, a key would count twice and a window be moved twice.
+        let own = [
+            Msg::Key(Key::Win),
+            Msg::Small(7),
+            Msg::Tiled(true),
+            Msg::Go(1),
+            Msg::Ask(Ask::List),
+            Msg::List(Word(1, 1), String::new(), String::new()),
+            Msg::Book(Word(1, 1), String::new(), String::new()),
+            Msg::Feeds(Word(1, 1), String::new()),
+            Msg::Listed(1, None),
+            Msg::Away(None),
+            Msg::Icon(String::new(), None),
+            Msg::Files(1, vec![]),
+            Msg::ClipPut(true),
+            Msg::Joined(1),
+            Msg::Parted(1, true),
+            Msg::Above,
+            Msg::Unwritten,
+            Msg::NotesUnwritten,
+            Msg::Hibernate(true),
+            Msg::Chosen(None),
+            Msg::Crowded(1),
+            Msg::Row(vec![]),
+            Msg::Tone(0.0, 0.0),
+            Msg::Picked(None),
+        ];
+        for (n, m) in own.iter().enumerate() {
+            assert!(m.twin().is_none(), "{n}");
+        }
     }
     #[test]
     fn a_word_goes_to_whom_it_is_for() {
@@ -997,6 +1164,8 @@ mod tests {
             Msg::Desk(2, 1),
             Msg::Awake(true),
             Msg::Loud,
+            Msg::Counted,
+            Msg::Update(Step::Looking, false),
             Msg::Write(channel().0),
             Msg::Leave,
         ] {

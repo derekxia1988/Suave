@@ -25,7 +25,7 @@
         } catch {
             # The numbers by which Windows says that somebody forbids it. A kind of error of its own: a fresh copy would fare no better.
             $why = switch ($_.Exception.GetBaseException().NativeErrorCode) {
-                { $_ -in 4551, 4556, 4557, 4558, 4559 } {
+                { $_ -in 4551, 4556, 4557, 4558, 4559, 4580, 4581, 4582, 4583 } {
                     'Smart App Control, or a rule of your organisation, blocks programs without a known signature. See Windows Security > App & browser control.'
                 }
                 1260 { 'A rule of your organisation does not allow it.' }

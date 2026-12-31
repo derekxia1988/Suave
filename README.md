@@ -73,7 +73,7 @@ know: choose *More info*, then *Run anyway*. This line ends it, with the folder 
 
 The bar and the dock stand at the **top, bottom, left or right**. The bar is part of the **frame**, a **straight** strip, a **floating** piece
 or three **islands**, and the dock can have a shape of its own. Take the colour of your wallpaper or any other, dark or light, solid or liquid
-glass, round or tight. Six looks are one click away, and you can save your own.
+glass, round or tight. Eight looks are one click away, the app icons can be dark, tinted or clear, and you can save your own.
 
 **Liquid glass**, blurred live over whatever is behind it. One slider goes from tinted, dark and calm, to frosted, bright and full of colour:
 
@@ -92,9 +92,14 @@ glass, round or tight. Six looks are one click away, and you can save your own.
 | ![Quick settings](docs/images/quick.webp) | ![Notifications](docs/images/news.webp) |
 | **Quick settings.** Network, Bluetooth, dark mode, night light, do not disturb, keep awake, brightness, wallpapers, and a volume of its own for up to five programs that play. | **Notifications.** They hang from the bar for a moment and wait in a list. Your choices for single apps still count. |
 | ![Search with a sum](docs/images/sum.webp) | ![Settings](docs/images/look.webp) |
-| **Search.** Apps, files, sums, addresses and the web. It forgives a typing mistake, knows initials, and takes `timer 10` or `todo buy milk`. | **Settings that show what they do.** Every change is seen at once, and one button brings back how it was made. |
+| **Search that does things.** Apps, files, sums and the web, `70 f in c`, `time in tokyo`, `lock` or `wifi off`. <kbd>Ctrl</kbd>+<kbd>H</kbd> shows what you copied. | **Settings that show what they do.** Every change is seen at once, and one button brings back how it was made. |
 | ![Two windows of File Explorer shown above the dock](docs/images/previews.webp) | ![All desktops side by side](docs/images/desktops.webp) |
 | **A dock that does what a taskbar does.** Live windows, recent files, pins you pull into place, and files you drop on an app to open them. | **All desktops at once.** Go to one, pull a window to another, add or remove. The windows glide; the wallpaper and the bar stand still. |
+
+| | |
+|---|---|
+| ![The newest downloads fanned out above the dock](docs/images/stack.webp) | ![A picture shown large above the search](docs/images/quick-look.webp) |
+| **Your Downloads fan out of the dock**, and the Recycle Bin stands beside them. Turn them on in the settings of the dock. | **Quick Look.** The space bar shows a file of the search or of the Downloads without opening it. |
 
 ![Two pages of quick settings: what the processor, memory, graphics, drives and network are doing, and the battery with its power modes](docs/images/resources.webp)
 
@@ -112,7 +117,8 @@ Pull the edge of one and its neighbour follows your hand. <kbd>Win</kbd>+<kbd>T<
 **And also:** every icon of the notification area with its own menu · battery, keyboard layout, and a dot while a program uses your
 microphone or camera · processor, memory and graphics card as rings, with
 figures if you like · network speed and the weather in the bar · a session screen that warns of unsaved work · a colour
-picker · a night light that can come on in the evening · a menu behind <kbd>Win</kbd>+<kbd>X</kbd> · every shortcut on one sheet.
+picker · light by day and dark by evening, and a night light that follows the sun · hot corners ·
+<kbd>Win</kbd>+<kbd>D</kbd> that lets the windows glide aside · a menu behind <kbd>Win</kbd>+<kbd>X</kbd> · every shortcut on one sheet.
 
 The [guide](docs/guide.md) goes through all of it.
 
@@ -138,7 +144,7 @@ Click the **×** at the far end of the bar to quit Suave on all screens and brin
 
 | | |
 |---|---|
-| The program | 3.0 MB, one file |
+| The program | 3.3 MB, one file |
 | While nothing happens | about 0.1 % of one processor core, and 4 MB of memory in use |
 | While music plays in the bar | 1 to 3 % of one core with seven of the eight looks. The liquid takes more, about 13 % |
 | With everything open | up to 100 MB of memory in use |

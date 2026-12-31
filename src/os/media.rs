@@ -25,6 +25,8 @@ pub struct Track {
     pub position: f64,
     pub length: f64,
     pub at: Instant,
+    /// How fast it goes while it plays: 1 as a rule, more for a talk that is heard quicker.
+    pub speed: f64,
     pub next: bool,
     pub previous: bool,
     pub seek: bool,
@@ -35,11 +37,11 @@ impl Track {
         self.reading(Instant::now())
     }
     fn reading(&self, when: Instant) -> f64 {
-        reading(self.playing, self.position, self.length, self.at, when)
+        reading(self.playing, self.position, self.length, self.speed, self.at, when)
     }
 }
-fn reading(playing: bool, position: f64, length: f64, at: Instant, when: Instant) -> f64 {
-    let gone = if playing { when.saturating_duration_since(at).as_secs_f64() } else { 0.0 };
+fn reading(playing: bool, position: f64, length: f64, speed: f64, at: Instant, when: Instant) -> f64 {
+    let gone = if playing { when.saturating_duration_since(at).as_secs_f64() * speed } else { 0.0 };
     let p = (position + gone).max(0.0);
     if length > 0.0 {
         p.min(length)
@@ -76,6 +78,7 @@ fn news(old: &Option<Track>, new: &Option<Track>, when: Instant) -> bool {
     !same_cover
         || (&a.app, &a.title, &a.artist) != (&b.app, &b.title, &b.artist)
         || (a.playing, a.next, a.previous, a.seek) != (b.playing, b.next, b.previous, b.seek)
+        || (a.speed - b.speed).abs() > 0.01
         || (a.length - b.length).abs() > 1.0
         || (a.reading(when) - b.reading(when)).abs() > 1.2
 }
@@ -97,18 +100,23 @@ struct Clock {
     playing: bool,
     position: f64,
     length: f64,
+    speed: f64,
     at: Instant,
 }
 const SECOND: f64 = 1e7;
+/// No program is heard faster than this, whatever it says.
+const FASTEST: f64 = 32.0;
 
 fn clock(before: Option<Clock>, raw: Raw, playing: bool, rate: f64, stamp_now: i64, when: Instant) -> Clock {
     // Saturating: these numbers come from other programs.
     let length = (raw.end.saturating_sub(raw.start) as f64 / SECOND).max(0.0);
     // A program may say any number; one that is no number would take the position with it.
-    let rate = if rate.is_finite() { rate } else { 1.0 };
+    let rate = if rate.is_finite() { rate.clamp(-FASTEST, FASTEST) } else { 1.0 };
+    // One that says it stands still while it plays does not know.
+    let speed = if rate == 0.0 { 1.0 } else { rate };
     let position = match before {
         // Nothing new from the program, only perhaps a pause or a resume: carry on from what we had.
-        Some(c) if c.raw == raw => reading(c.playing, c.position, length, c.at, when),
+        Some(c) if c.raw == raw => reading(c.playing, c.position, length, c.speed, c.at, when),
         _ => {
             let mut age = if playing && raw.stamp > 0 { stamp_now.saturating_sub(raw.stamp) as f64 / SECOND } else { 0.0 };
             // A time from the future or from days ago is a program that does not keep it.
@@ -119,7 +127,7 @@ fn clock(before: Option<Clock>, raw: Raw, playing: bool, rate: f64, stamp_now: i
         }
     };
     let position = position.max(0.0);
-    Clock { raw, playing, position: if length > 0.0 { position.min(length) } else { position }, length, at: when }
+    Clock { raw, playing, position: if length > 0.0 { position.min(length) } else { position }, length, speed, at: when }
 }
 fn file_time() -> i64 {
     // Windows counts from 1601.
@@ -146,6 +154,13 @@ struct Song {
     old: Option<(u64, Instant)>,
     /// The last one decoded, so that it is not done twice and the same picture stays the same Arc.
     decoded: Option<(u64, Option<Arc<Picture>>)>,
+}
+impl Song {
+    /// When to ask again: after the wait that the last answer asks for; else when it was planned before, for as long as a picture is
+    /// still doubted. An answer without a picture, as the artist alone is, does not settle that.
+    fn ask_again(&self, wait: Option<Duration>, planned: Option<Instant>, now: Instant) -> Option<Instant> {
+        wait.map(|w| now + w).or(planned.filter(|_| self.old.is_some()))
+    }
 }
 struct Answer {
     title: String,
@@ -310,12 +325,34 @@ impl Drop for Seat {
         self.deafen();
     }
 }
-/// Which to show: the one that started last among those that play, else the one already shown, else what Windows thinks.
-fn choose(seats: &[(u64, bool, u64, bool)], shown: Option<u64>, windows: Option<u64>) -> Option<u64> {
-    // (id, playing, started, closed)
-    let open = |id: Option<u64>| id.filter(|id| seats.iter().any(|s| s.0 == *id && !s.3));
+/// Which to show: the one that started last among those that play, else the one already shown, else what Windows thinks. One that
+/// has nothing to show, as some offer their controls with nothing to play, comes after all that have.
+fn choose(seats: &[(u64, bool, u64, bool, bool)], shown: Option<u64>, windows: Option<u64>) -> Option<u64> {
+    // (id, playing, started, closed, bare)
+    let open = |id: Option<u64>, bare: bool| id.filter(|id| seats.iter().any(|s| s.0 == *id && !s.3 && (bare || !s.4)));
     let latest = seats.iter().filter(|s| s.1 && !s.3).max_by_key(|s| s.2).map(|s| s.0);
-    latest.or_else(|| open(shown)).or_else(|| open(windows)).or_else(|| seats.iter().find(|s| !s.3).map(|s| s.0))
+    let of = |bare| open(shown, bare).or_else(|| open(windows, bare)).or_else(|| seats.iter().find(|s| !s.3 && (bare || !s.4)).map(|s| s.0));
+    latest.or_else(|| of(false)).or_else(|| of(true))
+}
+/// The one that was chosen has said what it plays, or not yet; `before`: the one that is shown, while it is still open. Who is shown
+/// now, and who is asked: until a new one has answered the one before stays, which is better than a gap, and goes on being asked, for
+/// the new one may never answer.
+fn turns(chosen: Option<u64>, answered: bool, before: Option<u64>) -> (Option<u64>, [Option<u64>; 2]) {
+    match before.filter(|b| !answered && chosen.is_some_and(|c| c != *b)) {
+        Some(b) => (Some(b), [chosen, Some(b)]),
+        None => (chosen, [chosen, None]),
+    }
+}
+/// Which of those that were here before is each of those that are here now: the very same object first, for each of them, and only then
+/// one of the same program, for Windows may hand out a new object for one we know.
+fn matched<S: PartialEq>(before: &[(&S, &str)], now: &[(&S, &str)]) -> Vec<Option<usize>> {
+    let mut all: Vec<Option<usize>> = now.iter().map(|n| before.iter().position(|b| b.0 == n.0)).collect();
+    for (k, n) in now.iter().enumerate() {
+        if all[k].is_none() {
+            all[k] = (0..before.len()).find(|i| before[*i].1 == n.1 && !all.contains(&Some(*i)));
+        }
+    }
+    all
 }
 
 /// How long a player that agreed has to follow. The shell shows what a button does before the player has done it, so after
@@ -375,14 +412,16 @@ impl Player {
     /// Make the seats match the programs that are there, keeping what is known of those that stayed.
     fn seat(&mut self) {
         let Ok(sessions) = self.manager.GetSessions() else { return };
-        let mut before = std::mem::take(&mut self.seats);
-        for session in sessions {
-            let app = session.SourceAppUserModelId().map(|s| s.to_string_lossy()).unwrap_or_default();
-            // The very same object first; Windows may also hand out a new one for a program we know.
-            let known = before.iter().position(|s| s.session == session).or_else(|| before.iter().position(|s| s.app == app));
-            let seat = match known {
-                Some(i) => {
-                    let mut seat = before.remove(i);
+        let now: Vec<(Session, String)> = sessions.into_iter().map(|s| (s.clone(), s.SourceAppUserModelId().map(|a| a.to_string_lossy()).unwrap_or_default())).collect();
+        let known = {
+            let pair = |s: &Seat| (s.session.clone(), s.app.clone());
+            let before: Vec<(Session, String)> = self.seats.iter().map(pair).collect();
+            matched(&before.iter().map(|b| (&b.0, b.1.as_str())).collect::<Vec<_>>(), &now.iter().map(|n| (&n.0, n.1.as_str())).collect::<Vec<_>>())
+        };
+        let mut before: Vec<Option<Seat>> = std::mem::take(&mut self.seats).into_iter().map(Some).collect();
+        for ((session, app), known) in now.into_iter().zip(known) {
+            let seat = match known.and_then(|i| before[i].take()) {
+                Some(mut seat) => {
                     if seat.session != session {
                         seat.deafen();
                         seat.session = session;
@@ -437,8 +476,9 @@ impl Player {
             }
             (seat.playing, seat.closed) = (playing, status == Status::Closed);
         }
-        let facts: Vec<_> = self.seats.iter().map(|s| (s.id, s.playing, s.started, s.closed)).collect();
-        let mut chosen = choose(&facts, self.shown, current);
+        let bare = |s: &Seat| !s.playing && s.song.as_ref().is_some_and(|song| song.title.is_empty());
+        let facts: Vec<_> = self.seats.iter().map(|s| (s.id, s.playing, s.started, s.closed, bare(s))).collect();
+        let chosen = choose(&facts, self.shown, current);
 
         let now = Instant::now();
         let answers = std::mem::take(&mut *lock(&self.inbox));
@@ -455,14 +495,18 @@ impl Player {
             if song.title != title {
                 seat.clock = None;
             }
-            seat.again = wait.map(|w| now + w);
+            seat.again = song.ask_again(wait, seat.again, now);
             if let Some(w) = wait {
                 self.nudge.after(w + Duration::from_millis(50));
             }
         }
 
-        // Only the one to be shown is asked what it plays, so covers that nobody sees are never read or decoded.
-        if let Some(seat) = self.seats.iter_mut().find(|s| Some(s.id) == chosen) {
+        // Only the one to be shown is asked what it plays, so covers that nobody sees are never read or decoded. And one that had
+        // nothing, which would not be chosen again before it is heard that it has something now.
+        let answered = self.seats.iter().any(|s| Some(s.id) == chosen && s.song.is_some());
+        let before = self.shown.filter(|id| self.seats.iter().any(|s| s.id == *id && !s.closed));
+        let (chosen, asked) = turns(chosen, answered, before);
+        for seat in self.seats.iter_mut().filter(|s| asked.contains(&Some(s.id)) || s.song.as_ref().is_some_and(|song| song.title.is_empty())) {
             let due = seat.again.is_some_and(|t| now >= t);
             if due {
                 seat.again = None;
@@ -471,10 +515,6 @@ impl Player {
                 seat.asked += 1;
                 let reply = Reply { inbox: self.inbox.clone(), nudge: self.nudge.clone(), seat: seat.id, number: seat.asked, answer: None };
                 ask(&seat.session, reply);
-            }
-            // Until a new one has answered, the one before stays: better than a gap.
-            if seat.song.is_none() && self.seats.iter().any(|s| Some(s.id) == self.shown && !s.closed) {
-                chosen = self.shown;
             }
         }
         self.shown = chosen;
@@ -534,6 +574,7 @@ fn track(seat: &mut Seat, now: Instant) -> (Option<Track>, Option<(Session, i64)
         position: c.position,
         length: c.length,
         at: c.at,
+        speed: c.speed,
         next: allows(|c| c.IsNextEnabled()),
         previous: allows(|c| c.IsPreviousEnabled()),
         seek: allows(|c| c.IsPlaybackPositionEnabled()) && c.length > 0.0,
@@ -629,6 +670,7 @@ fn run(commands: Receiver<Cmd>, post: Post<Option<Track>>) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 
@@ -643,7 +685,7 @@ mod tests {
 
     fn track(position: f64, playing: bool, at: Instant) -> Option<Track> {
         let (app, title, artist) = ("a".into(), "t".into(), "r".into());
-        Some(Track { app, title, artist, cover: None, playing, position, length: 100.0, at, next: true, previous: true, seek: true })
+        Some(Track { app, title, artist, cover: None, playing, position, length: 100.0, at, speed: 1.0, next: true, previous: true, seek: true })
     }
     #[test]
     fn a_track_moves_on_while_it_plays_and_not_past_its_end() {
@@ -706,11 +748,11 @@ mod tests {
     }
     #[test]
     fn the_latest_to_play_is_shown_and_a_paused_one_stays() {
-        let s = |id, playing, started| (id, playing, started, false);
+        let s = |id, playing, started| (id, playing, started, false, false);
         assert_eq!(choose(&[s(1, true, 5), s(2, true, 9)], Some(1), Some(1)), Some(2));
         assert_eq!(choose(&[s(1, false, 5), s(2, false, 9)], Some(1), Some(2)), Some(1));
         assert_eq!(choose(&[s(1, false, 5), s(2, true, 9)], Some(1), Some(1)), Some(2));
-        assert_eq!(choose(&[(1, false, 5, true), s(2, false, 9)], Some(1), None), Some(2));
+        assert_eq!(choose(&[(1, false, 5, true, false), s(2, false, 9)], Some(1), None), Some(2));
         assert_eq!(choose(&[s(1, false, 0), s(2, false, 0)], None, Some(2)), Some(2));
         assert_eq!(choose(&[], Some(1), None), None);
     }
@@ -817,12 +859,82 @@ mod tests {
         assert!(news(&base, &None, t));
     }
     #[test]
+    fn a_program_with_nothing_to_play_hides_none_that_has() {
+        let has = |id| (id, false, 0, false, false);
+        let bare = |id| (id, false, 0, false, true);
+        assert_eq!(choose(&[bare(1), has(2)], None, Some(1)), Some(2));
+        assert_eq!(choose(&[bare(1), has(2)], Some(1), None), Some(2));
+        assert_eq!(choose(&[bare(1), has(2), has(3)], Some(1), Some(3)), Some(3));
+        // With nobody else it is taken, and shows nothing.
+        assert_eq!(choose(&[bare(1)], None, None), Some(1));
+        // One that plays is taken whatever it says.
+        assert_eq!(choose(&[(1, true, 4, false, false), has(2)], Some(2), None), Some(1));
+    }
+    #[test]
+    fn a_second_of_one_program_does_not_take_the_seat_of_the_first() {
+        let pairs = |all: &[(u8, &'static str)]| all.iter().map(|(s, a)| (*s, *a)).collect::<Vec<_>>();
+        let of = |before: &[(u8, &'static str)], now: &[(u8, &'static str)]| {
+            let (before, now) = (pairs(before), pairs(now));
+            matched(&before.iter().map(|b| (&b.0, b.1)).collect::<Vec<_>>(), &now.iter().map(|n| (&n.0, n.1)).collect::<Vec<_>>())
+        };
+        // The new one of the same program comes first in the list.
+        assert_eq!(of(&[(1, "web")], &[(2, "web"), (1, "web")]), [None, Some(0)]);
+        // A new object for a program that is known, and each old seat is given once.
+        assert_eq!(of(&[(1, "web"), (3, "tunes")], &[(4, "tunes"), (5, "web"), (6, "web")]), [Some(1), Some(0), None]);
+        assert_eq!(of(&[], &[(1, "web")]), [None]);
+    }
+    #[test]
+    fn the_one_that_is_shown_is_asked_until_the_new_one_answers() {
+        // The new one has not said anything yet: the old one stays, and both are asked.
+        assert_eq!(turns(Some(2), false, Some(1)), (Some(1), [Some(2), Some(1)]));
+        assert_eq!(turns(Some(2), true, Some(1)), (Some(2), [Some(2), None]));
+        assert_eq!(turns(Some(1), false, Some(1)), (Some(1), [Some(1), None]));
+        assert_eq!(turns(Some(2), false, None), (Some(2), [Some(2), None]));
+        assert_eq!(turns(None, false, Some(1)), (None, [None, None]));
+    }
+    #[test]
+    fn an_answer_without_a_picture_does_not_call_off_the_asking_again() {
+        let t = Instant::now();
+        let decode = |b: &[u8]| Some(Picture { w: 1, h: 1, bgra: b.to_vec() });
+        let said =
+            |title: &str, artist: &str, picture: Option<u8>| Answer { title: title.into(), artist: artist.into(), album: String::new(), picture: picture.map(|p| vec![p; 4]) };
+        let mut song = Song::default();
+        song.learn(said("one", "x", Some(1)), t, decode);
+        // The new title with the old picture, then the artist alone, as a browser sends it.
+        let wait = song.learn(said("two", "", Some(1)), t, decode);
+        let planned = song.ask_again(wait, None, t);
+        assert_eq!(planned, Some(t + DOUBT));
+        let later = t + Duration::from_millis(200);
+        let wait = song.learn(said("two", "y", None), later, decode);
+        assert_eq!(song.ask_again(wait, planned, later), planned);
+        // Once the picture has come nothing is left to ask.
+        let wait = song.learn(said("two", "y", Some(2)), later, decode);
+        assert_eq!(song.ask_again(wait, planned, later), None);
+    }
+    #[test]
+    fn a_talk_that_is_heard_faster_moves_faster() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let second = 10_000_000;
+        let raw = Raw { start: 0, end: 600 * second, position: 0, stamp: 1000 * second };
+        let a = clock(None, raw, true, 2.0, 1000 * second, t);
+        assert_eq!(reading(true, a.position, a.length, a.speed, a.at, at(10)), 20.0);
+        // Paused without a new timeline it stops where it has got to.
+        assert_eq!(clock(Some(a), raw, false, 2.0, 1010 * second, at(10)).position, 20.0);
+        assert_eq!(clock(None, raw, true, 0.0, 1000 * second, t).speed, 1.0);
+        let mut quick = track(0.0, true, t);
+        assert!(!news(&quick, &quick.clone(), t));
+        let slow = quick.clone();
+        quick.as_mut().expect("a track").speed = 1.5;
+        assert!(news(&slow, &quick, t));
+    }
+    #[test]
     fn a_closed_program_is_never_shown() {
-        let closed = |id, playing| (id, playing, 9, true);
+        let closed = |id, playing| (id, playing, 9, true, false);
         assert_eq!(choose(&[closed(1, true), closed(2, false)], Some(1), Some(2)), None);
-        assert_eq!(choose(&[closed(1, true), (2, false, 0, false), (3, false, 0, false)], Some(1), Some(1)), Some(2));
+        assert_eq!(choose(&[closed(1, true), (2, false, 0, false, false), (3, false, 0, false, false)], Some(1), Some(1)), Some(2));
         // One that is gone altogether does not count either.
-        assert_eq!(choose(&[(2, false, 0, false), (3, false, 0, false)], Some(7), Some(3)), Some(3));
+        assert_eq!(choose(&[(2, false, 0, false, false), (3, false, 0, false, false)], Some(7), Some(3)), Some(3));
     }
     #[test]
     fn of_a_pulled_position_the_last_counts_and_every_press_does() {

@@ -1,8 +1,9 @@
 //! What swells out of the dock: the pictures of an app's windows, or its menu. And the deeds that take the place of the search field.
 use super::*;
 use crate::desk::peek::fit;
-use crate::shell::dock::layout::{self, Act, Hover, Previews, Row};
+use crate::shell::dock::layout::{self, Act, End, Hover, Previews, Row};
 use crate::shell::dock::Shown;
+use crate::shell::stack;
 
 /// From how far within the dock the contents come.
 const FROM: f32 = 8.0;
@@ -57,6 +58,8 @@ impl Shell {
         let (left, up) = (r.x.round(), r.y.round());
         if shown.menu {
             self.bud_menu(&shown.app, (left, up));
+        } else if shown.app == stack::STACK {
+            self.bud_grid((left, up), self.dock.come.x, self.bud_from());
         } else {
             self.bud_cards(&shown.app, (left, up), shots);
         }
@@ -159,11 +162,29 @@ impl Shell {
                 Row::Head => {
                     self.picture(app, rect(r.x + 7.0, r.y + 3.0, 28.0, 28.0));
                     let name = self.name(app);
+                    // The name of a file keeps its ending.
+                    let name = if stack::mine(app) { self.fit_name(&name, 15.0, 700, words.w) } else { name };
                     self.g.text(&name, rect(words.x + 3.0, r.y + 1.0, words.w, 32.0), 15.0, 700, t.text, Left);
                 }
                 Row::Name(name) => self.g.text(name, rect(r.x + 10.0, r.y + 6.0, r.w - 20.0, r.h - 6.0), 12.5, 600, t.accent, Left),
                 // The last two are the menu of the bar's.
                 Row::Gap | Row::Bar(_) | Row::Tongue(_) => {}
+                Row::Note => {
+                    let (words, asks) = (self.end_note(), self.emptying());
+                    let ink = if asks { t.warn } else { t.dim };
+                    self.g.text(&words, rect(r.x + 10.0, r.y, r.w - 20.0, r.h), 12.5, 600, ink, Left);
+                }
+                Row::Place(what) => {
+                    let asks = what == End::Empty && self.emptying();
+                    let back = self.anim(&Id::Row(row), 2, asks as u8 as f32, true);
+                    if back > 0.01 {
+                        self.g.fill(r.inset(0.0, 1.0), 13.0, t.accent.faint(back));
+                    }
+                    let (glyph, word) = self.end_words(what, app);
+                    let ink = t.text.mix(t.on_accent, back);
+                    self.g.icon(glyph, (glyph_at.0, glyph_at.1 + down), 15.0, ink);
+                    self.g.text(word, words.moved(0.0, down), 13.5, 500, ink, Left);
+                }
                 Row::Recent(n) => {
                     let Some(j) = self.dock.jumps.as_ref().filter(|j| j.0 == app).and_then(|j| j.1.get(n)).cloned() else { continue };
                     match self.icons.get(&j.target).and_then(Option::as_ref).and_then(|k| self.g.kept(k)) {

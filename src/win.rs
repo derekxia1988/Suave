@@ -610,6 +610,7 @@ pub fn nap(most: Duration) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]
@@ -673,6 +674,86 @@ mod tests {
         unsafe {
             let _ = CloseHandle(event);
         }
+    }
+    /// What a message gives to a window: what it is answered with, and what is put in line.
+    fn told_of(d: &mut Desk, h: isize, m: u32, w: usize, l: isize) -> (Option<isize>, Vec<Ev>) {
+        let answer = d.hear(h, m, w, l);
+        (answer, d.line.drain(..).collect())
+    }
+    #[test]
+    fn what_each_message_means_and_to_whom() {
+        let mut d = Desk { ears: 7, hotkeys: vec![(1, Key::Search)], reborn: 0xC001, leave: 0xC002, hand_over: 0xC003, ..Default::default() };
+        let at = (20 << 16 | 10) as isize;
+        let button = [
+            (WM_LBUTTONDOWN, Ev::Press(Button::Left, 10, 20)),
+            (WM_RBUTTONDOWN, Ev::Press(Button::Right, 10, 20)),
+            (WM_MBUTTONDOWN, Ev::Press(Button::Middle, 10, 20)),
+            (WM_LBUTTONUP, Ev::Release(Button::Left, 10, 20)),
+            (WM_RBUTTONUP, Ev::Release(Button::Right, 10, 20)),
+            (WM_MBUTTONUP, Ev::Release(Button::Middle, 10, 20)),
+            (WM_MOUSEMOVE, Ev::Move(10, 20)),
+            (WM_CAPTURECHANGED, Ev::Lost),
+        ];
+        for (m, e) in button {
+            assert_eq!(told_of(&mut d, 1, m, 0, at), (Some(0), vec![e]), "{m:#x}");
+        }
+        assert_eq!(told_of(&mut d, 7, WM_HOTKEY, 1, 0), (Some(0), vec![Ev::Hotkey(Key::Search)]));
+        // A click takes the keyboard from nobody, and Alt+F4 and Alt+Space are not for us; the screen may still go dark.
+        assert_eq!(told_of(&mut d, 7, WM_MOUSEACTIVATE, 0, 0), (Some(MA_NOACTIVATE as isize), vec![]));
+        for w in [SC_CLOSE, SC_KEYMENU, SC_CLOSE | 3] {
+            assert_eq!(told_of(&mut d, 7, WM_SYSCOMMAND, w as usize, 0), (Some(0), vec![]));
+        }
+        assert_eq!(told_of(&mut d, 7, WM_SYSCOMMAND, SC_MONITORPOWER as usize, 0), (None, vec![]));
+        assert_eq!(told_of(&mut d, 7, WM_CLOSE, 0, 0), (Some(0), vec![]));
+        assert_eq!(told_of(&mut d, 7, WAKE, 0, 0), (Some(0), vec![]));
+        assert_eq!(told_of(&mut d, 7, SHOW, 0, 0), (Some(0), vec![Ev::Show]));
+        // A test is not the installed copy, so it goes when asked to.
+        assert_eq!(told_of(&mut d, 7, QUIT, 0, 0), (Some(0), vec![Ev::Quit]));
+        assert_eq!(told_of(&mut d, 7, WM_ENDSESSION, 1, 0), (Some(0), vec![Ev::End]));
+        assert_eq!(told_of(&mut d, 7, WM_ENDSESSION, 0, 0), (None, vec![]));
+        // These go to every window of ours, and only the one that listens takes them.
+        for (m, e) in [
+            (RESTART, Ev::Restart),
+            (PIN, Ev::Pin),
+            (WM_SETTINGCHANGE, Ev::Settings),
+            (WM_DISPLAYCHANGE, Ev::Display),
+            (WM_DPICHANGED, Ev::Display),
+            (0xC001, Ev::Explorer),
+            (0xC002, Ev::Quit),
+            (0xC003, Ev::HandOver),
+        ] {
+            assert_eq!(told_of(&mut d, 7, m, 0, 0), (Some(0), vec![e]), "{m:#x}");
+            assert_eq!(told_of(&mut d, 1, m, 0, 0), (None, vec![]), "{m:#x} to another window");
+        }
+        // Who has no number for them takes no message for one of them.
+        let mut bare = Desk { ears: 7, ..Default::default() };
+        assert_eq!(told_of(&mut bare, 7, 0, 0, 0), (None, vec![]));
+        assert_eq!(told_of(&mut d, 7, WM_PAINT, 0, 0), (None, vec![]));
+    }
+    #[test]
+    fn what_is_said_of_power_and_of_the_session() {
+        let mut d = Desk { ears: 7, ..Default::default() };
+        let power = |d: &mut Desk, w: u32, l: isize| told_of(d, 7, WM_POWERBROADCAST, w as usize, l);
+        assert_eq!(power(&mut d, PBT_APMPOWERSTATUSCHANGE, 0), (Some(1), vec![Ev::Power, Ev::Battery]));
+        assert_eq!(power(&mut d, PBT_APMSUSPEND, 0), (Some(1), vec![Ev::Power]));
+        // A setting that does not say what it is.
+        assert_eq!(power(&mut d, PBT_POWERSETTINGCHANGE, 0), (Some(1), vec![]));
+        let setting = |guid: GUID, value: u8| POWERBROADCAST_SETTING { PowerSetting: guid, DataLength: 1, Data: [value] };
+        for (guid, value, said) in [
+            (DISPLAY, 0, vec![Ev::Asleep(true)]),
+            // Dimmed is still seen.
+            (DISPLAY, 2, vec![Ev::Asleep(false)]),
+            (CABLE, 1, vec![Ev::Battery]),
+            (FULL, 80, vec![Ev::Battery]),
+            (GUID::from_u128(1), 0, vec![]),
+        ] {
+            let s = setting(guid, value);
+            assert_eq!(power(&mut d, PBT_POWERSETTINGCHANGE, &s as *const _ as isize), (Some(1), said), "{value}");
+        }
+        for (w, e) in [(WTS_SESSION_LOCK, Ev::Locked(true)), (WTS_SESSION_UNLOCK, Ev::Locked(false)), (99, Ev::Power)] {
+            assert_eq!(told_of(&mut d, 7, WM_WTSSESSION_CHANGE, w as usize, 0), (Some(0), vec![e]));
+        }
+        assert_eq!(told_of(&mut d, 1, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK as usize, 0), (None, vec![]));
     }
     #[test]
     fn places_left_of_the_main_screen_are_negative() {

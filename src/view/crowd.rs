@@ -28,12 +28,22 @@ pub struct Crowd {
     before: Option<(f32, f32)>,
     /// How much is left on either side now.
     pub left: (f32, f32),
+    /// What was wanted in the bar when that was seen.
+    wanted: u64,
 }
 impl Crowd {
     /// Has everything gone that can?
     #[cfg(feature = "tour")]
     pub fn all_gone(&self) -> bool {
         LAST.iter().chain(&FIRST).all(|s| self.without(*s))
+    }
+    /// Something else is wanted in the bar, or it is another bar: what each has given says little about now, so what has gone may try again.
+    /// If there is still no room it goes at once, and what it gives is known anew.
+    pub fn wants(&mut self, what: u64) {
+        if self.wanted != what {
+            self.wanted = what;
+            self.given.fill((0.0, 0.0));
+        }
     }
     pub fn without(&self, s: Step) -> bool {
         self.gone.contains(&s)
@@ -52,18 +62,21 @@ impl Crowd {
             self.before = Some((first, last));
             return true;
         }
-        match self.given.last() {
-            Some((f, l)) if first >= 0.0 && last >= 0.0 && first - f >= SPARE && last - l >= SPARE => {
-                self.given.pop();
-                self.gone.pop();
+        // The last to go is the first to come back, but one that still has no room does not keep the others away.
+        let fits = |g: &(f32, f32)| first >= 0.0 && last >= 0.0 && first - g.0 >= SPARE && last - g.1 >= SPARE;
+        match self.given.iter().rposition(fits) {
+            Some(k) => {
+                self.given.remove(k);
+                self.gone.remove(k);
                 true
             }
-            _ => false,
+            None => false,
         }
     }
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     /// A bar that is so long, with things of these widths: what stands before the middle, in it, and after it.
@@ -101,6 +114,59 @@ mod tests {
         }
         rest(&mut c, 1920.0);
         assert!(c.gone.is_empty() && c.given.is_empty(), "{c:?}");
+    }
+    #[test]
+    fn what_has_gone_comes_back_when_something_else_is_taken_out() {
+        // Processor and memory with their figures, the date and the weather; then only the processor, whose figure is small.
+        let left = |c: &Crowd, all: bool, long: f32| {
+            let has = |s: Step, w: f32| if c.without(s) { 0.0 } else { w };
+            let last = 210.0 + if all { 128.0 + has(Step::Figures, 190.0) } else { 32.0 + has(Step::Figures, 38.0) };
+            (long / 2.0 - 200.0, long / 2.0 - 50.0 - has(Step::Date, 45.0) - last)
+        };
+        let mut c = Crowd::default();
+        let mut rest = |all: bool| {
+            c.wants(all as u64);
+            let n = (0..40)
+                .position(|_| {
+                    let (f, l) = left(&c, all, 900.0);
+                    !c.see(f, l)
+                })
+                .expect("it comes to rest");
+            (n, c.gone.clone(), left(&c, all, 900.0).1)
+        };
+        assert_eq!(rest(true).1, [Step::Figures]);
+        assert_eq!(rest(false).1, []);
+        // Again, and where nothing has changed nothing is tried.
+        assert_eq!(rest(true).1, [Step::Figures]);
+        assert_eq!(rest(true).0, 0);
+    }
+    #[test]
+    fn whatever_is_wanted_it_comes_to_rest_and_nothing_touches_that_need_not() {
+        let mut seed = 7u32;
+        let mut any = |most: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 16) % most) as f32
+        };
+        let mut c = Crowd::default();
+        for n in 0..4000 {
+            let (long, w) = (500.0 + any(1500), [any(200), any(90), any(90), any(120), any(100), any(300), any(120), any(300)]);
+            c.wants(n);
+            let left = |c: &Crowd| {
+                let has = |s: Step, w: f32| if c.without(s) { 0.0 } else { w };
+                let rings = if c.without(Step::Rings) { 0.0 } else { w[3] + has(Step::Figures, w[0]) };
+                let middle = 80.0 + has(Step::Date, w[1]) + has(Step::Soon, w[2]);
+                (long / 2.0 - middle / 2.0 - 40.0 - has(Step::Desktops, w[5]), long / 2.0 - middle / 2.0 - w[7] - rings - has(Step::Weather, w[6]) - has(Step::Figures, w[4]))
+            };
+            let rests = (0..60).any(|_| {
+                let (f, l) = left(&c);
+                !c.see(f, l)
+            });
+            assert!(rests, "{n} {long} {w:?} {c:?}");
+            let (f, l) = left(&c);
+            assert!(l >= 0.0 || LAST.iter().all(|s| c.without(*s)), "{n}: {l} {c:?}");
+            assert!(f >= 0.0 || FIRST.iter().all(|s| c.without(*s)), "{n}: {f} {c:?}");
+            assert_eq!(c.gone.len(), c.given.len());
+        }
     }
     #[test]
     fn a_leap_from_one_screen_to_another_comes_to_rest_too() {

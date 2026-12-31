@@ -1019,6 +1019,10 @@ fn press(of: HWND, n: usize) {
     if n == 0 && crate::desk::fly::send(of.0 as isize) {
         return;
     }
+    if n == 1 {
+        // A button of Windows brings its window to the front first. Behind another one it would be sent back to its tile at once.
+        let _ = unsafe { SetForegroundWindow(of) };
+    }
     let what = command(n, unsafe { IsZoomed(of) }.as_bool());
     let _ = unsafe { PostMessageW(Some(of), WM_SYSCOMMAND, WPARAM(what as usize), LPARAM(0)) };
 }
@@ -1086,6 +1090,7 @@ pub fn trial(args: &[String]) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]

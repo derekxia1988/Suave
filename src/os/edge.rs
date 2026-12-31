@@ -350,6 +350,7 @@ fn carry_out(wishes: &[Wish], bars: &mut Vec<Bar>, gone: &mut Vec<Gone>) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::super::{room, screens};
     use super::*;

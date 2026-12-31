@@ -17,7 +17,6 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::GetShellWindow;
 
 /// How fast the camera follows: between the panels and the glide from desktop to desktop.
 const SPEED: f32 = 20.0;
@@ -383,7 +382,10 @@ impl Shell {
             let app = self.apps.owner(&about.app, &about.exe);
             self.want(&app);
             let at = rect((s.at.left - x) as f32 / k, (s.at.top - y) as f32 / k, (s.at.right - s.at.left) as f32 / k, (s.at.bottom - s.at.top) as f32 / k);
-            wins.push(Win { h: s.h, desk: s.desk, at, through: s.through, title: about.title, app });
+            wins.push(Win { h: s.h, desk: s.desk, at, rest: None, through: s.through, title: about.title, app });
+        }
+        if self.prefs.tile {
+            self.over_ribbons(&mut wins, o.real);
         }
         // A new title is no reason to put the pictures anew, and some programs have one ten times a second.
         let same = o.ready && (o.desks, o.now) == (v.count, v.now) && o.seen == pictures && o.wins.iter().map(|w| (w.h, w.desk)).eq(wins.iter().map(|w| (w.h, w.desk)));
@@ -405,11 +407,30 @@ impl Shell {
             self.over = Some(o);
             self.on_desk(now);
             self.settle();
+            // Where each is seen may be another place, also when no miniature moves.
+            self.over_put();
         } else {
             self.over = Some(o);
             self.over_begin();
         }
         self.touch();
+    }
+    /// A ribbon that is longer than the screen has windows behind those that are seen. On its miniature they stand side by side.
+    fn over_ribbons(&self, wins: &mut [Win], real: bool) {
+        let along = if real { crate::tiles::ribbons(os::screen_number(self.monitor.id)) } else { vec![] };
+        let [_, right, _, left] = crate::base::side::Side::ALL.map(|s| self.thick(s));
+        let gap = self.prefs.tile_gap;
+        let room = rect(left + gap, 0.0, self.g.w - left - right - 2.0 * gap, self.g.h);
+        let mut desks: Vec<usize> = wins.iter().filter(|w| along.contains(&w.h)).filter_map(|w| w.desk).collect();
+        desks.sort_unstable();
+        desks.dedup();
+        for desk in desks {
+            let row: Vec<usize> = along.iter().filter_map(|h| wins.iter().position(|w| w.h == *h && w.desk == Some(desk))).collect();
+            let at: Vec<Rect> = row.iter().map(|n| wins[*n].at).collect();
+            for (n, rest) in row.into_iter().zip(layout::side_by_side(&at, gap, room)) {
+                wins[n].rest = Some(rest);
+            }
+        }
     }
     /// Windows came or went: ask again.
     pub fn over_refresh(&mut self) {
@@ -487,7 +508,7 @@ impl Shell {
         // The hand holds what it has taken.
         if let (Some(d), Some((h, fly)), Some(m)) = (o.drag.as_ref().filter(|d| d.on), &mut o.fly, mouse) {
             if let (Some(win), Some(cell)) = (o.wins.iter().find(|x| x.h == *h), o.places.get(d.from)) {
-                let size = layout::small(at(cell), w, win.at);
+                let size = layout::small(at(cell), w, win.rest());
                 let s = o.wide.x / w;
                 let (px, py) = ((m.0 - o.x.x) / s, (m.1 - o.y.x) / s);
                 aim(fly, rect(px - d.grab.0 * size.w, py - d.grab.1 * size.h, size.w, size.h));
@@ -552,13 +573,16 @@ impl Shell {
         let (w, k) = (self.g.w, self.monitor.scale);
         let Some(o) = &mut self.over else { return };
         let (s, x, y) = o.camera(w);
-        let round = o.openness(w) * ROUND * self.prefs.round;
+        let open = o.openness(w);
+        let round = open * ROUND * self.prefs.round;
         let px = |r: Rect| rect(r.x * k, r.y * k, r.w * k, r.h * k);
         let cells: Vec<Rect> = o.places.iter().map(|p| px(at(p))).collect();
         let lift = o.fly.as_ref().map(|f| px(at(&f.1)));
         let alpha = o.alpha;
+        // Those that are seen somewhere else than they are, on the way there and back.
+        let moved: Vec<(isize, Rect)> = o.wins.iter().filter(|w| w.rest.is_some()).map(|w| (w.h, px(w.shown(open)))).collect();
         if let Some(stage) = &mut o.stage {
-            let _ = stage.paint(body).and_then(|_| stage.put(&Look { camera: (s, x * k, y * k), cells: &cells, round: round * k, lift, alpha }));
+            let _ = stage.paint(body).and_then(|_| stage.put(&Look { camera: (s, x * k, y * k), cells: &cells, moved: &moved, round: round * k, lift, alpha }));
         }
     }
     /// Zoom into desktop `to`, or back into the one that is shown, and go there. `window` is to be in front then.
@@ -606,12 +630,12 @@ impl Shell {
             if switched {
                 // The keyboard cannot stay with us, and nobody else there has it.
                 if ours {
-                    window::focus(there.unwrap_or_else(|| os::id(unsafe { GetShellWindow() })));
+                    window::focus(there.unwrap_or_else(window::desktop));
                 }
                 if let Some(d) = &self.links {
                     d.landed();
                 }
-            } else if ours && self.hand_back.is_none() {
+            } else if ours && self.hand_back.is_none() && self.open.is_none() {
                 self.over_hand_back();
             }
         }
@@ -630,9 +654,9 @@ impl Shell {
         }
     }
     /// The keyboard goes back to the window it was taken from.
-    fn over_hand_back(&self) {
+    fn over_hand_back(&mut self) {
         if window::exists(self.before) {
-            window::focus(self.before);
+            self.give_back();
         }
     }
     /// The desktop it is going to, so that the bar does not believe the registry before that.
@@ -734,7 +758,7 @@ impl Shell {
         let cell = self.over_grid(self.over.as_ref().map_or(1, |o| o.desks)).cells.get(to).copied();
         let Some(o) = &mut self.over else { return };
         if let (Some(cell), Some(win), Some((_, fly))) = (cell, o.wins.iter().find(|x| x.h == d.h), &mut o.fly) {
-            aim(fly, layout::small(cell, w, win.at));
+            aim(fly, layout::small(cell, w, win.rest()));
         }
         o.mean(to, None);
         o.fill();
@@ -749,7 +773,7 @@ impl Shell {
             if !d.on && (x - d.down.0).hypot(y - d.down.1) > PULL {
                 d.on = true;
                 if let (Some(win), Some(cell)) = (o.wins.iter().find(|w| w.h == d.h), o.places.get(d.from)) {
-                    o.fly = Some((d.h, springs(layout::small(at(cell), w, win.at))));
+                    o.fly = Some((d.h, springs(layout::small(at(cell), w, win.rest()))));
                     o.on = (None, None);
                     o.fill();
                 }
@@ -823,7 +847,7 @@ impl Shell {
         let Some(o) = &mut self.over else { return };
         (o.pressed, o.onto) = (None, None);
         if let Some(d) = o.drag.take().filter(|d| d.on) {
-            let home = o.places.get(d.from).zip(o.wins.iter().find(|w| w.h == d.h)).map(|(c, w)| layout::small(at(c), self.g.w, w.at));
+            let home = o.places.get(d.from).zip(o.wins.iter().find(|w| w.h == d.h)).map(|(c, w)| layout::small(at(c), self.g.w, w.rest()));
             if let (Some(home), Some((_, fly))) = (home, &mut o.fly) {
                 aim(fly, home);
             }
@@ -873,7 +897,7 @@ impl Shell {
                     return false;
                 }
                 self.mouse = Some((x, y));
-                if matches!(self.under(), Some(Id::News | Id::Hush)) {
+                if matches!(self.under(), Some(Id::News | Id::Hush | Id::Later)) {
                     // A notification hangs over the miniatures.
                     return false;
                 }
@@ -887,7 +911,7 @@ impl Shell {
                 if let (Button::Left, Some(Zone::Window(h, i))) = (b, z) {
                     // One that is shown on every desktop has nowhere to go.
                     if let (Some(win), Some(cell)) = (o.wins.iter().find(|x| x.h == h && x.desk.is_some()), o.cells(w).get(i)) {
-                        let r = layout::small(*cell, w, win.at);
+                        let r = layout::small(*cell, w, win.rest());
                         o.drag = Some(Drag { h, from: i, down: (x, y), grab: ((x - r.x) / r.w.max(1.0), (y - r.y) / r.h.max(1.0)), on: false });
                     }
                 }
@@ -896,7 +920,7 @@ impl Shell {
             }
             Ev::Release(b, x, y) => {
                 let (x, y) = units(x, y);
-                if !up || self.on_bar(x, y) && !busy || matches!(self.down, Some(Id::News | Id::Hush)) {
+                if !up || self.on_bar(x, y) && !busy || matches!(self.down, Some(Id::News | Id::Hush | Id::Later)) {
                     return false;
                 }
                 win::let_go();
@@ -941,7 +965,15 @@ impl Shell {
                 }
                 true
             }
-            // Typing is searching. The search comes out over the miniatures, and Escape leads back to them.
+            // Typing is searching. The search comes out over the miniatures, and Escape leads back to them. A digit alone is rarely
+            // meant for that: it is the desktop with this number.
+            Ev::Char(c @ '1'..='9') => {
+                let n = c as usize - '1' as usize;
+                if up && self.over.as_ref().is_some_and(|o| o.ready && n < o.desks) {
+                    self.over_leave(Some(n), None);
+                }
+                true
+            }
             Ev::Char(c) => {
                 if up && !c.is_control() && !c.is_whitespace() {
                     self.show(Some(Panel::Start));

@@ -81,6 +81,7 @@ pub fn words(b: Battery) -> String {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     fn status(line: u8, flag: u8, percent: u8, secs: u32) -> SYSTEM_POWER_STATUS {

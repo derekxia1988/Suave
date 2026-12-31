@@ -31,6 +31,7 @@ pub fn steady(title: &str) -> &str {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     fn ids(r: &[App]) -> Vec<&str> {

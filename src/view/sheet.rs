@@ -1,7 +1,7 @@
 //! The sheet of shortcuts, a large bulge under the bar: the two halves and the field, then groups in columns with their keys as
 //! small caps.
 use super::*;
-use crate::base::shortcuts::{caps, marks, ways, words, Cap, PARTS};
+use crate::base::shortcuts::{caps, marks, ways, words, Cap, Found, PARTS};
 use crate::sheet::*;
 
 const FROM: (f32, f32) = (0.0, -6.0);
@@ -22,6 +22,7 @@ impl Shell {
         self.g.clip(self.hanging(now, 10.0), 32.0);
         let across = if self.bar_at.upright() { self.pill_d.x } else { now };
         self.grown(self.anchor(), across, wide, p);
+        self.drift = self.gone_with(1);
         let spots = self.spots.len();
         let goal = self.pill_box_of(wide, self.sheet_h());
         let x = goal.x.round() + SIDE;
@@ -37,18 +38,19 @@ impl Shell {
             self.g.text(note, rect(x, y - 8.0, w, 20.0), 13.0, 500, t.dim, Left);
             y += NOTE;
         }
-        // The lists end where the panel ends, also while it is on its way.
-        let shown = self.hanging(now, 0.0).bottom() - END;
+        // The lists end where the panel ends, also while it is on its way and they are drawn as small as it is.
+        let (from, k) = self.fit;
+        let shown = from.1 + (self.hanging(now, 0.0).bottom() - from.1) / k - END;
         let end = if self.bar_at == Side::Top { shown } else { shown.min(goal.bottom() - self.pad(END, TOP)) };
         let view = rect(x - 8.0, y, w + 16.0, (end - y).max(0.0));
-        let (up, most) = (self.sheet.scroll.x, self.sheet_most());
+        let (up, most) = (self.sheet.scroll.x + self.stretch.x, self.sheet_most());
         self.g.clip_soft(view, 8.0, (most - up).clamp(0.0, 36.0));
         let t = self.sheet.turn.x;
         let way = if self.sheet.part > self.sheet.was { 1.0 } else { -1.0 };
         if t < 1.0 {
             self.veil = (smooth(1.0 - t * 2.2), -34.0 * way * t);
             if self.veil.0 > 0.01 {
-                self.sheet_list(p, &words, self.sheet.was, rect(x, y, w, view.h), 0.0);
+                self.sheet_list(p, &words, self.sheet.was, rect(x, y, w, view.h), self.sheet.was_up);
             }
             self.veil = (smooth(t * 1.5 - 0.5), 34.0 * way * (1.0 - t));
         }
@@ -145,18 +147,12 @@ impl Shell {
         let n = self.sheet_columns();
         let changes = self.sheet.changes.clone();
         let column = ((view.w - BETWEEN * (n - 1) as f32) / n as f32).floor();
-        // The keys of a column are as wide as its widest, so that what they do stands in one line.
-        let mut keys = vec![0.0f32; n];
-        for (found, k) in &lists {
-            for line in &found.lines {
-                keys[*k] = keys[*k].max(self.keys_width(key_caps(&changes, found.part, line.0)));
-            }
-        }
+        let keys = self.key_rooms(&lists, column);
         let mut at = vec![view.y - up; n];
         let seen = |y: f32, h: f32| y < view.bottom() && y + h > view.y;
         // What is scrolled out at the top fades on its way, rather than going behind a knife.
         let top = |y: f32, h: f32| smooth((y + h - view.y) / h * 1.6 - 0.6);
-        for (found, k) in &lists {
+        for ((found, k), keys) in lists.iter().zip(keys) {
             let (x, y) = (view.x + *k as f32 * (column + BETWEEN), at[*k].round());
             at[*k] += NAME + LINE * found.lines.len() as f32 + AFTER;
             self.part(p, 1 + k, FROM);
@@ -173,10 +169,41 @@ impl Shell {
                 let r = rect(x, y + NAME + LINE * row as f32, column, LINE);
                 if seen(r.y, r.h) {
                     self.g.alpha = shown * top(r.y, r.h);
-                    self.sheet_line(r, keys[*k], (key_caps(&changes, found.part, line.0), line.1), words);
+                    // One that does what it says lights up under the pointer.
+                    if found.part == 0 && self.sheet_deed(line.0).is_some() {
+                        let id = Id::Do(line.0);
+                        let (hot, down) = self.feel(&id);
+                        self.g.fill(rect(r.x - 8.0, r.y + 0.5, r.w + 16.0, r.h - 1.0).inset(down, down), 9.0, t.raised.faint(hot));
+                        if self.open == Some(Panel::Sheet) && part == self.sheet.part {
+                            let cut = Rect { y: r.y.max(view.y), h: (r.bottom().min(view.bottom()) - r.y.max(view.y)).max(0.0), ..r };
+                            self.spot(&id, cut);
+                        }
+                    }
+                    self.sheet_line(r, keys, (key_caps(&changes, found.part, line.0), line.1), words);
                 }
             }
         }
+    }
+    /// How much of each group its keys take: as much as the widest of its whole column, so that what they do stands in one line
+    /// from the top to the end. Where that would cut a line of the column, each group has only the room of its own keys.
+    fn key_rooms(&mut self, lists: &[(Found, usize)], column: f32) -> Vec<f32> {
+        let changes = self.sheet.changes.clone();
+        let groups: Vec<f32> =
+            lists.iter().map(|(found, _)| found.lines.iter().fold(0.0, |most, line| self.keys_width(key_caps(&changes, found.part, line.0)).max(most))).collect();
+        let words: Vec<f32> = lists.iter().map(|(found, _)| found.lines.iter().fold(0.0, |most, line| self.g.width(line.1, 13.0, 500).max(most))).collect();
+        let of = |all: &[f32], k: usize| lists.iter().zip(all).filter(|(l, _)| l.1 == k).fold(0.0, |most, (_, v)| v.max(most));
+        lists
+            .iter()
+            .zip(&groups)
+            .map(|((_, k), own)| {
+                let whole = of(&groups, *k);
+                if whole + BESIDE + of(&words, *k) + 2.0 <= column {
+                    whole
+                } else {
+                    *own
+                }
+            })
+            .collect()
     }
     fn sheet_line(&mut self, r: Rect, keys: f32, (shortcut, does): (&str, &str), words: &[String]) {
         let t = self.theme;
@@ -194,7 +221,8 @@ impl Shell {
                 x += w + APART;
             }
         }
-        let words_at = rect(r.x + keys + BESIDE, r.y, (r.w - keys - BESIDE).max(1.0), r.h);
+        let start = words_from(r, keys, x - APART, self.g.width(does, 13.0, 500).ceil() + 2.0);
+        let words_at = rect(start, r.y, (r.right() - start).max(1.0), r.h);
         for (from, to) in marks(does, words) {
             let (a, b) = (self.g.width(&does[..from], 13.0, 500), self.g.width(&does[..to], 13.0, 500).min(words_at.w));
             if b > a {
@@ -243,5 +271,24 @@ impl Shell {
             Cap::Right => self.g.icon(i::ARROW_RIGHT, middle, 11.0, ink),
             Cap::Word(w) => self.g.text(w, r, LETTER, 600, ink, Centre),
         }
+    }
+}
+
+/// Where the words of a line begin, `keys` being the widest of its group: all in one column. Words that would be cut there begin
+/// further left, as far as the line's own keys let them; `own`: where those end.
+fn words_from(line: Rect, keys: f32, own: f32, words: f32) -> f32 {
+    (line.x + keys + BESIDE).min(line.right() - words).max(own + BESIDE)
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+    #[test]
+    fn words_that_would_be_cut_start_further_left_but_never_over_their_keys() {
+        let line = rect(100.0, 0.0, 300.0, 28.0);
+        assert_eq!(words_from(line, 90.0, 140.0, 120.0), 204.0);
+        assert_eq!(words_from(line, 180.0, 140.0, 160.0), 240.0);
+        assert_eq!(words_from(line, 180.0, 180.0, 260.0), 194.0);
     }
 }

@@ -74,6 +74,8 @@ pub fn room(prefs: &Prefs, bar: BarShape) -> f32 {
     air + prefs.bar_height + air.max(keeps(prefs))
 }
 
+/// The least that is left of the last piece beside a panel.
+const STEP: f32 = 70.0;
 /// From the middle piece's words to its ends, the air between pieces, and how far one goes past the edge to be gone.
 const PAD: f32 = 10.0;
 /// What the middle needs beside its words: its own ends, and the air to the next piece.
@@ -92,9 +94,11 @@ pub struct Style {
     pub dock: Form,
     /// How much the opening has the round corners of a frame.
     pub framed: Spring,
-    /// The three pieces: whether each is there or has made way, how long the first is, and how long what stands at the far end.
+    /// The three pieces: whether each is there or has made way, how long the first and the last are, and how long what stands in the last is to
+    /// be. What hangs from the last one may be longer than that, and then all of it is as long.
     pub there: [Spring; 3],
     pub first: Spring,
+    pub last: Spring,
     pub status: f32,
     /// The icons of the dock on their way to another place, and its piece on the way to the whole side.
     pub shift: Spring,
@@ -115,18 +119,19 @@ impl Style {
             framed: unit((bar == BarShape::Frame) as u8 as f32),
             there: [unit(1.0); 3],
             first: Spring::px(0.0, speed::SHAPE),
+            last: Spring::px(0.0, speed::SHAPE),
             status: 0.0,
             shift: Spring::px(0.0, speed::SHAPE),
             long: unit(prefs.dock_long as u8 as f32),
         }
     }
-    pub fn springs(&self) -> [&Spring; 7] {
+    pub fn springs(&self) -> [&Spring; 8] {
         let [a, b, c] = &self.there;
-        [&self.framed, a, b, c, &self.first, &self.shift, &self.long]
+        [&self.framed, a, b, c, &self.first, &self.last, &self.shift, &self.long]
     }
-    pub fn springs_mut(&mut self) -> [&mut Spring; 7] {
+    pub fn springs_mut(&mut self) -> [&mut Spring; 8] {
         let [a, b, c] = &mut self.there;
-        [&mut self.framed, a, b, c, &mut self.first, &mut self.shift, &mut self.long]
+        [&mut self.framed, a, b, c, &mut self.first, &mut self.last, &mut self.shift, &mut self.long]
     }
 }
 
@@ -206,12 +211,21 @@ impl Shell {
         let there = want.min(room);
         own + if there < crate::base::music::LEAST + 8.0 { 0.0 } else { 2.0 * there }
     }
+    /// Would what is so large and hangs over the middle of the bar reach a notification at its end?
+    pub(super) fn meets_news(&self, w: f32, h: f32) -> bool {
+        let (bar, len) = (self.bar_at, self.bar_at.length(self.screen()));
+        let mut far = bar.turn(self.hung(NEWS.0), NEWS.1).0;
+        if self.style.bar == BarShape::Islands {
+            far = far.max(self.style.status);
+        }
+        len / 2.0 + self.over_bar_size(w, h).0 / 2.0 > len - self.side.goal - far - APART
+    }
     /// Which of the three have to make way for what hangs on another one. Said when a panel is sent somewhere.
     pub(super) fn make_way(&mut self) {
         let (len, gap) = (self.bar_at.length(self.screen()), self.side.goal);
         let c = len / 2.0;
         let middle = (c - self.pill_w.goal / 2.0, c + self.pill_w.goal / 2.0);
-        let far = len - gap - self.quick_w.goal;
+        let far = len - gap - self.quick_w.goal.max(self.last_goal());
         let first = gap + self.style.first.goal;
         let (from_middle, from_far) = (self.pill_d.goal > 1.0, self.quick_d.goal > 1.0);
         let there =
@@ -225,6 +239,16 @@ impl Shell {
     pub fn piece_up(&self, piece: usize, flow: f32) -> f32 {
         let there = if self.style.bar == BarShape::Islands { smooth(self.style.there[piece].x) } else { 1.0 };
         (flow * there - 1.0) * (self.bar() + if self.style.bar.floats() { PAST } else { 0.0 })
+    }
+    /// The same as a way on the screen, for what hangs from the piece.
+    pub(crate) fn gone_with(&self, piece: usize) -> (f32, f32) {
+        let up = self.piece_up(piece, 1.0);
+        match self.bar_at {
+            Side::Top => (0.0, up),
+            Side::Bottom => (0.0, -up),
+            Side::Left => (up, 0.0),
+            Side::Right => (-up, 0.0),
+        }
     }
     /// The same for the music, which rides on the middle one also while nothing else moves: that one may have made way for a panel.
     pub fn music_up(&self) -> f32 {
@@ -242,13 +266,47 @@ impl Shell {
             1.0
         }
     }
+    /// What stands in the last piece keeps its body, whatever hangs from it.
+    pub(crate) fn last_now(&self) -> f32 {
+        if self.style.bar == BarShape::Islands {
+            self.style.last.x
+        } else {
+            0.0
+        }
+    }
+    fn last_goal(&self) -> f32 {
+        if self.style.bar == BarShape::Islands {
+            self.style.last.goal
+        } else {
+            0.0
+        }
+    }
+    /// How far along the bar something reaches that hangs from the far end. Where the bar stands upright its height is what it is, and only
+    /// the liquid behind it goes a little further.
+    pub(super) fn hung_along(&self, long: f32) -> f32 {
+        let more = self.style.status - long;
+        if self.style.bar == BarShape::Islands && (0.0..=STEP).contains(&more) {
+            self.style.status
+        } else {
+            long
+        }
+    }
+    /// How wide something is that hangs from the far end. A little narrower than the piece, it would leave a step there, so then it is as wide.
+    pub fn hung(&self, w: f32) -> f32 {
+        let more = self.style.status - w;
+        if self.style.bar == BarShape::Islands && !self.bar_at.upright() && (0.0..=STEP).contains(&more) {
+            self.style.status
+        } else {
+            w
+        }
+    }
     /// From where to where along the bar the three pieces reach, as they are now.
     pub fn pieces_along(&self) -> [(f32, f32); 3] {
-        self.pieces_of(self.style.first.x, self.pill_w.x, self.quick_w.x)
+        self.pieces_of(self.style.first.x, self.pill_w.x, self.quick_w.x.max(self.last_now()))
     }
     /// And where they are going.
     pub(crate) fn pieces_goal(&self) -> [(f32, f32); 3] {
-        self.pieces_of(self.style.first.goal, self.pill_w.goal, self.quick_w.goal)
+        self.pieces_of(self.style.first.goal, self.pill_w.goal, self.quick_w.goal.max(self.last_goal()))
     }
     fn pieces_of(&self, first: f32, middle: f32, far: f32) -> [(f32, f32); 3] {
         let (len, gap) = (self.bar_at.length(self.screen()), self.side.goal);
@@ -474,7 +532,8 @@ impl Shell {
             let all = self.pieces_along();
             let deeper = [0.0, self.pill_d.x, self.quick_d.x];
             Bar::Isles(std::array::from_fn(|k| {
-                let deep = high + deeper[k];
+                let hangs = k == 2 && crate::liquid::hangs_from(all[k].1 - all[k].0, (self.quick_w.x, self.quick_d.x));
+                let deep = high + if hangs { 0.0 } else { deeper[k] };
                 Piece { from: all[k].0, to: all[k].1, out: gap + self.piece_up(k, flow), deep, round: round(deep), near }
             }))
         };
@@ -519,6 +578,7 @@ impl Shell {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::prefs::{DockPlace, Place};

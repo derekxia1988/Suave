@@ -47,6 +47,17 @@ impl Kind for u8 {
         Some(self.to_string())
     }
 }
+impl Kind for i64 {
+    fn of(v: &Value) -> Option<Self> {
+        match v {
+            Value::Whole(v) => Some(*v),
+            _ => None,
+        }
+    }
+    fn in_file(&self) -> Option<String> {
+        Some(self.to_string())
+    }
+}
 impl Kind for Option<u16> {
     fn of(v: &Value) -> Option<Self> {
         match v {
@@ -134,7 +145,17 @@ choice!(
     /// How windows share the screen while they tile.
     Layout, Spiral { Spiral = "Spiral", Main = "Main", Ribbon = "Ribbon" }
 );
+choice!(
+    /// What a corner of the screen does when the pointer rests in it.
+    Hot, Nothing { Nothing = "Nothing", Desks = "All desktops", Desktop = "Desktop", Search = "Search", Quick = "Quick settings", News = "Notifications", Lock = "Lock" }
+);
+/// The corners, in the order they are written down and shown.
+pub const CORNERS: [&str; 4] = ["Top left", "Top right", "Bottom left", "Bottom right"];
 choice!(Material, Solid { Solid = "Solid", Glass = "Glass", LiquidGlass = "Liquid Glass" });
+choice!(
+    /// What the app icons are dressed in, in the dock, the search, the switcher and wherever else they stand.
+    IconLook, Plain { Plain = "As they are", Dark = "Dark", Tinted = "Tinted", Clear = "Clear" }
+);
 choice!(
     /// The side of the screen the bar stands at.
     Place, Top { Top = "Top", Bottom = "Bottom", Left = "Left", Right = "Right" }
@@ -173,6 +194,10 @@ choice!(
     DockShape, Bar { Bar = "As the bar", Attached = "Attached", Straight = "Straight", Floating = "Floating" }
 );
 choice!(
+    /// How the files of the Downloads stack come out.
+    StackView, Fan { Fan = "Fan", Grid = "Grid" }
+);
+choice!(
     /// Where the dock's icons stand along its side.
     DockSpot, Middle { Start = "Start", Middle = "Middle", End = "End" }
 );
@@ -196,7 +221,7 @@ choice!(
 );
 choice!(
     /// Dark or light, or whatever Windows is.
-    Mode, System { System = "As Windows", Dark = "Dark", Light = "Light" }
+    Mode, System { System = "As Windows", Dark = "Dark", Light = "Light", Auto = "Auto" }
 );
 choice!(
     /// What the bar does while music plays.
@@ -310,12 +335,15 @@ pub fn own_fits(s: &str) -> bool {
 }
 pub const OWN_LONGEST: usize = 300;
 const ZONE_LONGEST: usize = 128;
+/// The names of a town and its region, in letters of any script, and where it is.
+const TOWN_LONGEST: usize = 512;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
     // How it looks.
     pub material: Material,
     pub mode: Mode,
+    pub icons_look: IconLook,
     /// The hue of everything, in degrees. None: from the wallpaper.
     pub hue: Option<u16>,
     /// How strong that colour is: 1 as it was made, below it muted, above it vivid.
@@ -353,6 +381,8 @@ pub struct Prefs {
     /// A ring for the graphics card, and what goes over the network in figures.
     pub graphics: bool,
     pub traffic: bool,
+    /// The output whose sound moves the bars, by its name in Windows. Empty: the one in use, or where its sound comes out.
+    pub music_from: String,
     /// The weather, and the town it is asked for: its name, or two numbers. Without a town nobody is asked.
     pub weather: bool,
     pub town: String,
@@ -383,6 +413,10 @@ pub struct Prefs {
     /// A floating dock as long as its side, not only as its icons.
     pub dock_long: bool,
     pub dock_spot: DockSpot,
+    /// The Downloads folder and the Recycle Bin at the end of the dock, and how the files of the first come out.
+    pub downloads: bool,
+    pub bin: bool,
+    pub stack: StackView,
     /// How much of a floating dock's body there is: all of it, some as glass, or none.
     pub dock_body: f32,
     /// A thin line around a floating dock.
@@ -408,8 +442,12 @@ pub struct Prefs {
     pub own: String,
     // Notifications.
     pub banners: bool,
+    /// The notifications of one app lie as a stack in the list.
+    pub group_news: bool,
     /// Do not disturb: nothing comes down from the bar, all of it waits in the list.
     pub quiet: bool,
+    /// Until when, in seconds as `os::now` counts them; 0: until it is turned off.
+    pub quiet_until: i64,
     /// Leave Windows its bar of snap layouts, which comes down from the upper edge while a window is dragged there.
     pub snap_bar: bool,
     pub screens: Screens,
@@ -430,6 +468,11 @@ pub struct Prefs {
     /// There at once instead of gliding.
     pub at_once: bool,
     pub names: bool,
+    /// The corners of a screen, as in `CORNERS`.
+    pub hot_top_left: Hot,
+    pub hot_top_right: Hot,
+    pub hot_bottom_left: Hot,
+    pub hot_bottom_right: Hot,
     // The calendar.
     pub first_day: FirstDay,
     pub month_size: MonthSize,
@@ -450,6 +493,11 @@ pub struct Prefs {
     pub update_daily: bool,
     /// The night light goes on in the evening and off in the morning.
     pub evening: bool,
+    /// And then at sunset and sunrise of the weather's town, where one is chosen.
+    pub by_sun: bool,
+    /// What was chosen by hand while dark and light come by themselves, and when. 0: nothing. It holds until the next change.
+    pub held_since: i64,
+    pub held_dark: bool,
 }
 
 /// Every setting by the name it has in the file, so that none is read or written by hand.
@@ -507,24 +555,27 @@ macro_rules! settings {
     };
 }
 settings!(
-    material "material", mode "mode", hue "hue", vivid "vivid", clear "clear", light_tint "light-tint", dark_tint "dark-tint", auto_contrast "auto-contrast",
+    material "material", mode "mode", icons_look "icons-look", hue "hue", vivid "vivid", clear "clear", light_tint "light-tint", dark_tint "dark-tint", auto_contrast "auto-contrast",
     round "round", shadow "shadow", frame "frame", pace "pace", mark "mark",
     desktops "desktops", title "title", date "date", dated "dated", seconds "seconds", clock "clock", meters "meters", memory "memory", load_percent "load-percent", graphics "graphics", traffic "network-speed", weather "weather", town "weather-town", degrees "degrees",
     network "network", sound "sound", bell "bell", music "music", lively "lively", dock "dock", icons "icons", magnify "magnify", swell "swell",
-    labels "labels", marks "marks", explorer "explorer", columns "columns", files "files", web "web", engine "engine", own "own", banners "banners", stays "stays",
-    glide "glide", at_once "at-once", names "names", update_daily "update-daily", evening "night-light-by-itself", bar_side "bar-side", bar_height "bar-height", dock_side "dock-side",
+    labels "labels", marks "marks", explorer "explorer", columns "columns", files "files", web "web", engine "engine", own "own", banners "banners", group_news "notification-groups", stays "stays",
+    glide "glide", at_once "at-once", names "names", hot_top_left "corner-top-left", hot_top_right "corner-top-right", hot_bottom_left "corner-bottom-left", hot_bottom_right "corner-bottom-right", update_daily "update-daily", evening "night-light-by-itself", bar_side "bar-side", bar_height "bar-height", dock_side "dock-side",
     bar_shape "bar-shape", dock_shape "dock-shape", dock_round "dock-round", dock_gap "dock-gap", dock_air "dock-air", dock_space "dock-space",
     dock_long "dock-long", dock_spot "dock-place", dock_body "dock-body", dock_line "dock-line",
-    music_colour "music-colour", music_reach "music-reach", music_size "music-size",
+    downloads "dock-downloads", bin "dock-bin", stack "stack-view",
+    music_colour "music-colour", music_reach "music-reach", music_size "music-size", music_from "music-listens-to",
     first_day "first-day", month_size "month-size", week_numbers "week-numbers", weekend "weekend-apart", around "days-around", zone "second-zone",
     zone_name "second-zone-name", reminders "reminders", chime "reminder-sound", next_event "next-in-bar",
-    battery "battery", percent "percent", language "language", mic "mic", quiet "do-not-disturb", snap_bar "snap-bar", screens "screens", tile "tile", tile_layout "tile-layout", tile_gap "tile-gap", buttons "window-buttons", corners "window-corners", window_line "window-line", titles "title-bars", dock_room "dock-room"
+    battery "battery", percent "percent", language "language", mic "mic", quiet "do-not-disturb", snap_bar "snap-bar", screens "screens", tile "tile", tile_layout "tile-layout", tile_gap "tile-gap", buttons "window-buttons", corners "window-corners", window_line "window-line", titles "title-bars", dock_room "dock-room",
+    quiet_until "do-not-disturb-until", by_sun "night-light-by-the-sun", held_since "dark-by-hand-since", held_dark "dark-by-hand"
 );
 impl Default for Prefs {
     fn default() -> Self {
         Self {
             material: Default::default(),
             mode: Default::default(),
+            icons_look: Default::default(),
             hue: None,
             vivid: 1.0,
             clear: 0.5,
@@ -552,6 +603,7 @@ impl Default for Prefs {
             traffic: false,
             weather: false,
             town: String::new(),
+            music_from: String::new(),
             degrees: Degrees::Country,
             network: true,
             sound: true,
@@ -569,6 +621,9 @@ impl Default for Prefs {
             dock_space: 10.0,
             dock_long: false,
             dock_spot: Default::default(),
+            downloads: false,
+            bin: false,
+            stack: Default::default(),
             dock_body: 1.0,
             dock_line: false,
             music_colour: Default::default(),
@@ -588,7 +643,9 @@ impl Default for Prefs {
             engine: Default::default(),
             own: String::new(),
             banners: true,
+            group_news: true,
             quiet: false,
+            quiet_until: 0,
             snap_bar: false,
             screens: Default::default(),
             tile: false,
@@ -603,6 +660,10 @@ impl Default for Prefs {
             glide: true,
             at_once: false,
             names: true,
+            hot_top_left: Default::default(),
+            hot_top_right: Default::default(),
+            hot_bottom_left: Default::default(),
+            hot_bottom_right: Default::default(),
             first_day: Default::default(),
             month_size: Default::default(),
             week_numbers: false,
@@ -615,6 +676,9 @@ impl Default for Prefs {
             next_event: false,
             update_daily: false,
             evening: false,
+            by_sun: false,
+            held_since: 0,
+            held_dark: false,
         }
     }
 }
@@ -644,11 +708,12 @@ pub const COLUMNS: (u8, u8) = (4, 7);
 /// How long a banner can be asked to stay, in seconds.
 pub const STAYS: [f32; 4] = [3.0, 5.2, 10.0, 20.0];
 /// What a look is made of: these go into a saved one, and nothing else comes out of it.
-pub const LOOK: [&str; 53] = [
+pub const LOOK: [&str; 54] = [
     "graphics",
     "network-speed",
     "material",
     "mode",
+    "icons-look",
     "hue",
     "vivid",
     "clear",
@@ -701,7 +766,7 @@ pub const LOOK: [&str; 53] = [
 ];
 /// Looks that are one click away. They leave what is in the bar and the dock, and where the two stand; their shape is part of
 /// the look.
-pub const PRESETS: [&str; 6] = ["Suave", "Glass", "Ink", "Bloom", "Line", "Isles"];
+pub const PRESETS: [&str; 8] = ["Suave", "Glass", "Ink", "Bloom", "Line", "Isles", "Crystal", "Mono"];
 
 /// Speeds were words once, and so were the sizes of the dock.
 fn once(key: &str, word: &str) -> Option<f32> {
@@ -714,6 +779,14 @@ fn once(key: &str, word: &str) -> Option<f32> {
 }
 
 impl Prefs {
+    /// What the corners do, as in `CORNERS`.
+    pub fn corners_hot(&self) -> [Hot; 4] {
+        [self.hot_top_left, self.hot_top_right, self.hot_bottom_left, self.hot_bottom_right]
+    }
+    pub fn heat(&mut self, corner: usize, with: Hot) {
+        let all = [&mut self.hot_top_left, &mut self.hot_top_right, &mut self.hot_bottom_left, &mut self.hot_bottom_right];
+        all.into_iter().nth(corner).into_iter().for_each(|c| *c = with);
+    }
     /// Every line on its own, so that one mistake does not cost all the others.
     fn read(s: &str) -> Self {
         Self::default().onto(s, None)
@@ -765,7 +838,10 @@ impl Prefs {
         if self.own.len() > OWN_LONGEST {
             self.own.clear();
         }
-        if self.town.len() > ZONE_LONGEST {
+        if self.music_from.len() > TOWN_LONGEST {
+            self.music_from.clear();
+        }
+        if self.town.len() > TOWN_LONGEST {
             self.town.clear();
         }
         if self.zone.len() > ZONE_LONGEST || self.zone_name.len() > ZONE_LONGEST {
@@ -785,6 +861,7 @@ impl Prefs {
         let plain = Prefs {
             material: usual.material,
             mode: usual.mode,
+            icons_look: usual.icons_look,
             hue: None,
             vivid: usual.vivid,
             clear: usual.clear,
@@ -809,6 +886,8 @@ impl Prefs {
             3 => Prefs { mode: Mode::Light, hue: Some(350), vivid: 1.5, round: 1.45, frame: 14.0, ..plain },
             4 => Prefs { bar_shape: BarShape::Straight, vivid: 0.55, round: 0.85, shadow: 0.7, ..plain },
             5 => Prefs { bar_shape: BarShape::Islands, material: Material::Glass, clear: 0.6, round: 1.25, ..plain },
+            6 => Prefs { material: Material::Glass, icons_look: IconLook::Clear, clear: 0.9, round: 1.45, shadow: 0.6, frame: 12.0, ..plain },
+            7 => Prefs { icons_look: IconLook::Tinted, vivid: 0.8, round: 1.15, shadow: 0.9, ..plain },
             _ => plain,
         }
     }
@@ -895,6 +974,7 @@ fn write(f: PathBuf, s: &str) -> bool {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]
@@ -967,6 +1047,7 @@ mod tests {
             traffic: true,
             weather: true,
             town: "Lisbon".into(),
+            music_from: "{0.0.0.00000000}.{an-output}".into(),
             degrees: Degrees::Celsius,
             quiet: true,
             snap_bar: true,
@@ -979,6 +1060,10 @@ mod tests {
             titles: Titles::Suave,
             dock_room: false,
             window_line: true,
+            quiet_until: 1_800_000_000,
+            by_sun: true,
+            held_since: 1_790_000_000,
+            held_dark: true,
             ..Default::default()
         }
     }
@@ -1210,6 +1295,35 @@ mod tests {
             let text: String = (0..n(24)).map(|_| parts[n(parts.len())]).collect();
             let p = Prefs::read(&text);
             assert_eq!(Prefs::read(&p.text()), p, "{text:?}");
+        }
+    }
+    /// Somebody writes the file by hand, another program spoils it, or it comes from a newer version.
+    #[test]
+    fn a_spoilt_settings_file_gives_settings_that_can_be_written_and_read_back_as_they_are() {
+        use crate::base::chaos::Dice;
+        let good = Prefs {
+            bar_side: Place::Left,
+            hue: Some(200),
+            town: "Lisbon, 38.7, -9.1".into(),
+            own: "https://example.org/?q=%s".into(),
+            zone_name: "Tokyo".into(),
+            ..Default::default()
+        }
+        .text();
+        let mut d = Dice::new(21);
+        for round in 0..1500 {
+            let text = String::from_utf8_lossy(&d.spoilt(good.as_bytes())).into_owned();
+            let p = Prefs::read(&text);
+            let written = p.text();
+            let again = Prefs::read(&written);
+            assert_eq!(again, p, "round {round}:\n{text}\nwritten as\n{written}");
+            // With a look from such a file laid on them they are as whole.
+            if let Some(look) = Prefs::default().with_look(&text) {
+                assert_eq!(Prefs::read(&look.text()), look, "round {round}");
+            }
+            // Whatever it says, what is drawn with stays within reason.
+            assert!(p.icons.is_finite() && p.icons > 0.0 && p.frame.is_finite() && p.pace.is_finite() && p.pace > 0.0, "{text}");
+            let _ = (p.web_for("a b"), p.preset(round % 7));
         }
     }
 }

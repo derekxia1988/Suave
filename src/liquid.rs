@@ -64,6 +64,8 @@ pub struct Swell {
     pub top: f32,
     /// What swells out of it in turn: from and to, and how far it stands above.
     pub bud: (f32, f32, f32),
+    /// The room before it, if there is little: its side leans no farther.
+    pub room: Option<f32>,
 }
 pub const END: f32 = f32::INFINITY;
 impl Swell {
@@ -140,6 +142,10 @@ pub struct Around {
     /// What is not one with the frame, and how.
     pub apart: Apart,
 }
+/// Does what hangs from the far end leave some of its island beside it? Then it swells out of that, and else it is all of it.
+pub fn hangs_from(island: f32, (long, deep): (f32, f32)) -> bool {
+    deep > LEAST && island - long > 2.0
+}
 /// How long the volume is, along its side.
 pub const LEVEL_LONG: f32 = 250.0;
 /// Deeper than this and a side has no room left for the volume on top of it.
@@ -195,7 +201,11 @@ impl Around {
             Bar::Isles(all) => {
                 for (k, p) in all.into_iter().enumerate() {
                     let sea = (k == 1).then_some((self.apart.sea, self.waves));
-                    pieces[k] = Floater { p, side: self.bar, rim: Rim { thick: p.out + p.deep, sea, ..Default::default() }, own: false };
+                    let mut rim = Rim { thick: p.out + p.deep, sea, ..Default::default() };
+                    if k == 2 && hangs_from(p.to - p.from, self.end) {
+                        rim.swells[1] = Swell { from: p.to - self.end.0, room: Some(p.to - p.from - self.end.0), ..hung };
+                    }
+                    pieces[k] = Floater { p, side: self.bar, rim, own: false };
                 }
                 if deep > MENU_AIR + 1.0 && to - from > LEAST {
                     let out = all.iter().map(|p| p.out + p.deep.min(ISLE_MOST)).fold(0.0, f32::max) + MENU_AIR;
@@ -207,7 +217,7 @@ impl Around {
         let w = self.tray.0 / 2.0;
         let deep = self.tray.1;
         let soft = 1.0 + self.dock_soft;
-        let dock = Swell { from: self.mid - w, to: self.mid + w, deep, foot: 24.0 * soft, top: 32.0 * soft, bud: self.bud };
+        let dock = Swell { from: self.mid - w, to: self.mid + w, deep, foot: 24.0 * soft, top: 32.0 * soft, bud: self.bud, ..Default::default() };
         // What swells out of a flat face: the pictures and menus of the dock, where it is a strip or a piece.
         let bud = |(from, to, up): (f32, f32, f32)| Swell { from, to, deep: if to - from > LEAST { up } else { 0.0 }, foot: 24.0, top: 32.0, ..Default::default() };
         match self.apart.dock {
@@ -391,7 +401,7 @@ fn alone(w: &Swell) -> Vec<At> {
     if w.to != END && up > LEAST && to - from > LEAST {
         return budding(w.from, w.to, w.deep, w.bud, (w.foot, w.top));
     }
-    let q = lean(w.deep);
+    let q = lean(w.deep).min(w.room.map_or(f32::MAX, |r| r / 2.0));
     let mut p = vec![spot(w.from - q, 0.0, w.foot), spot(w.from + q, w.deep, w.top)];
     if w.to != END {
         p.extend([spot(w.to - q, w.deep, w.top), spot(w.to + q, 0.0, w.foot)]);
@@ -553,6 +563,7 @@ pub fn mark(r: crate::base::rect::Rect) -> Vec<Bend> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     fn shape() -> Around {

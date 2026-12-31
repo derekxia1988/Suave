@@ -4,6 +4,7 @@
 use crate::base::colour::Colour;
 use crate::base::damage::{add, differ, Area};
 use crate::base::rect::Rect;
+use crate::base::tint::Dress;
 use crate::glass::{reshaped, Backing, Frame, Pane};
 use crate::liquid::{figures, Bend};
 use crate::os::picture::Picture;
@@ -47,14 +48,25 @@ struct Text {
 pub struct Kept {
     picture: Picture,
     card: OnceCell<ID2D1Bitmap1>,
+    /// The same in the other looks it has been asked for, the latest last.
+    worn: RefCell<Vec<(Dress, ID2D1Bitmap1)>>,
+    /// The pixels of the look made last, which stay when the card lets go: the dock is dressed again after every rest, and at once.
+    made: RefCell<Option<(Dress, Picture)>>,
 }
+/// How many looks of one picture are kept on the card: the two that fade into each other, and those the settings show side by side.
+const WARDROBE: usize = 8;
 impl Kept {
     pub fn new(picture: Picture) -> Option<Kept> {
-        whole(&picture).then(|| Kept { picture, card: OnceCell::new() })
+        whole(&picture).then(|| Kept { picture, card: OnceCell::new(), worn: RefCell::default(), made: RefCell::default() })
     }
     /// It goes to the card again when it is next drawn.
     pub fn let_go(&mut self) {
         self.card.take();
+        self.worn.get_mut().clear();
+    }
+    /// The dressed pixels go as well, for one that is seen only now and then.
+    pub fn undress(&mut self) {
+        self.made.get_mut().take();
     }
 }
 
@@ -63,6 +75,18 @@ fn whole(p: &Picture) -> bool {
     // run over.
     const MOST: u32 = 16_384;
     (1..=MOST).contains(&p.w) && (1..=MOST).contains(&p.h) && p.bgra.len() as u64 >= p.w as u64 * p.h as u64 * 4
+}
+
+/// More than so many times smaller, Windows does not draw a picture in its best way: it gives up, and the whole picture of the screen with
+/// it. What grows out of a line or goes back into one is as small as that for a moment.
+const FINEST: f32 = 8.0;
+/// How a picture is made `down` times smaller.
+fn smoothly(down: f32) -> D2D1_INTERPOLATION_MODE {
+    if (0.99..=3.0).contains(&down) || down > FINEST {
+        D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR
+    } else {
+        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
+    }
 }
 
 /// One thing that is drawn. Two that are equal, in the same place of two pictures, give the same pixels.
@@ -114,6 +138,8 @@ enum Op {
     Clip {
         r: Rect,
         q: f32,
+        /// Over this much it fades in from the upper end, and out to the lower one.
+        top: f32,
         soft: f32,
         how: u8,
     },
@@ -465,9 +491,10 @@ impl Gfx {
         self.ground = None;
         self.local = SAME;
     }
-    /// The last picture did not come out, so none is known to be right.
+    /// The last picture did not come out, so none is known to be right. The screen still waits for the one it has asked for: it does not ask
+    /// again, and waiting for that would only end when the patience does.
     pub fn spoilt(&mut self) {
-        (self.alike, self.known) = (0, false);
+        (self.alike, self.known, self.held) = (0, false, true);
     }
     /// Is every picture that takes a turn the same by now?
     pub fn settled(&self) -> bool {
@@ -537,6 +564,12 @@ impl Gfx {
     }
     fn screen_area(&self) -> Area {
         Area { l: 0, t: 0, r: self.size.0, b: self.size.1 }
+    }
+    /// Paint this box again with the next picture, whatever is drawn there. A large shape that floats throws its shadow a little
+    /// further than is looked after where the outline changes.
+    pub fn again(&mut self, r: Rect) {
+        let s = self.scale;
+        add(&mut self.loose, Area::over(r.x * s, r.y * s, r.right() * s, r.bottom() * s, 0.0));
     }
     /// Where the list and the ground differ from those of the picture that is shown.
     fn changes(&self) -> Vec<Area> {
@@ -955,7 +988,7 @@ impl Gfx {
                 Op::Image { b, r, a } => {
                     // Up to a third of its size, a few samples are as good to look at as the best there is, for a fraction of the work.
                     let down = b.GetPixelSize().width as f32 / (r.w * by * self.scale).max(1.0);
-                    let how = if (0.99..=3.0).contains(&down) { D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+                    let how = smoothly(down);
                     self.dc.DrawBitmap(b, Some(&quad(*r)), *a, how, None, None);
                 }
                 Op::Cover { b, r, q, a } => {
@@ -966,7 +999,11 @@ impl Gfx {
                         let how = D2D1_BITMAP_BRUSH_PROPERTIES1 {
                             extendModeX: D2D1_EXTEND_MODE_CLAMP,
                             extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                            interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                            interpolationMode: if 1.0 / (k * self.scale * by) > FINEST {
+                                D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR
+                            } else {
+                                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
+                            },
                         };
                         let brush = self.dc.CreateBitmapBrush(b, Some(&how), Some(&D2D1_BRUSH_PROPERTIES { opacity: *a, transform: m }))?;
                         self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: quad(*r), radiusX: *q, radiusY: *q }, &brush);
@@ -976,7 +1013,7 @@ impl Gfx {
                 }
                 Op::Text { layout, x, y, c } => self.dc.DrawTextLayout(pt((*x, *y)), layout, self.ink(*c), D2D1_DRAW_TEXT_OPTIONS_NONE),
                 Op::Clip { r, how: CUT, .. } => self.dc.PushAxisAlignedClip(&quad(*r), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE),
-                Op::Clip { r, q, soft, how: LAYER } => self.layer(*r, *q, *soft),
+                Op::Clip { r, q, top, soft, how: LAYER } => self.layer(*r, *q, *top, *soft),
                 Op::Clip { .. } | Op::Unclip { .. } => {}
             }
         }
@@ -1060,6 +1097,47 @@ impl Gfx {
         }
         k.card.get()
     }
+    /// A kept picture dressed for one of the icon looks. It is made from the pixels when it is first wanted, and kept on the card.
+    pub fn worn(&self, k: &Kept, d: Dress) -> Option<ID2D1Bitmap1> {
+        if d.plain() {
+            return self.kept(k).cloned();
+        }
+        if let Some(w) = k.worn.borrow().iter().find(|w| w.0 == d) {
+            return Some(w.1.clone());
+        }
+        let mut made = k.made.borrow_mut();
+        if made.as_ref().is_none_or(|m| m.0 != d) {
+            let mut p = k.picture.clone();
+            crate::base::tint::dress(&mut p.bgra, p.w as usize, p.h as usize, d);
+            *made = Some((d, p));
+        }
+        let b = self.bitmap(&made.as_ref()?.1)?;
+        let mut all = k.worn.borrow_mut();
+        if all.len() >= WARDROBE {
+            all.remove(0);
+        }
+        all.push((d, b.clone()));
+        Some(b)
+    }
+    /// Draws it in its look; while the look changes, `t` of the way from `was` to `now`, the one fades into the other. Neither is
+    /// ever faint at the same time as the other, or both together would let what is behind them through. Says whether there is one.
+    pub fn dressed(&mut self, k: &Kept, r: Rect, (now, was, t): (Dress, Dress, f32)) -> bool {
+        let a = self.alpha;
+        if was != now && t < 1.0 {
+            let t = crate::motion::smooth(t);
+            if let Some(old) = self.worn(k, was) {
+                self.alpha = a * (2.0 - 2.0 * t).min(1.0);
+                self.image(&old, r);
+            }
+            self.alpha = a * (2.0 * t).min(1.0);
+        }
+        let new = self.worn(k, now);
+        if let Some(b) = &new {
+            self.image(b, r);
+        }
+        self.alpha = a;
+        new.is_some()
+    }
     pub fn image(&mut self, b: &ID2D1Bitmap1, r: Rect) {
         self.emit(Op::Image { b: b.clone(), r, a: self.alpha }, r);
     }
@@ -1085,18 +1163,22 @@ impl Gfx {
     }
     /// The same, but at the lower end it fades out over `soft`.
     pub fn clip_soft(&mut self, r: Rect, radius: f32, soft: f32) {
+        self.clip_faded(r, radius, 0.0, soft);
+    }
+    /// What goes out of this box fades: over `top` at its upper end and over `soft` at its lower one.
+    pub fn clip_faded(&mut self, r: Rect, radius: f32, top: f32, soft: f32) {
         let q = corner(r.w, r.h, radius, self.corners);
         if !self.writing {
-            return self.layer(r, q, soft);
+            return self.layer(r, q, top, soft);
         }
         let edge = self.pixels(r);
         let (at, outer) = (self.seen(edge), self.open.last().map_or(0, |o| o.under));
-        let under = [r.x, r.y, r.w, r.h, q, soft, self.local.M11, self.local.M31, self.local.M32]
+        let under = [r.x, r.y, r.w, r.h, q, top, soft, self.local.M11, self.local.M31, self.local.M32]
             .iter()
             .fold(outer ^ 0xcbf2_9ce4_8422_2325, |h, v| (h ^ v.to_bits() as u64).wrapping_mul(0x0100_0000_01b3));
-        let item = self.item(Op::Clip { r, q, soft, how: FREE }, outer, at);
+        let item = self.item(Op::Clip { r, q, top, soft, how: FREE }, outer, at);
         let round = q * self.local.M11 * self.scale;
-        self.open.push(Open { item: self.list.len(), edge, q: round, how: if soft > 0.5 { LAYER } else { FREE }, under });
+        self.open.push(Open { item: self.list.len(), edge, q: round, how: if soft > 0.5 || top > 0.5 { LAYER } else { FREE }, under });
         self.list.push(item);
     }
     pub fn unclip(&mut self) {
@@ -1111,8 +1193,8 @@ impl Gfx {
         let item = self.item(Op::Unclip { how: o.how }, self.open.last().map_or(0, |o| o.under), at);
         self.list.push(item);
     }
-    fn layer(&self, r: Rect, radius: f32, soft: f32) {
-        let fade = (soft > 0.5).then(|| self.fade(r.bottom() - soft, r.bottom()).ok()).flatten();
+    fn layer(&self, r: Rect, radius: f32, top: f32, soft: f32) {
+        let fade = (top > 0.5 || soft > 0.5).then(|| self.fade(r, top, soft).ok()).flatten();
         unsafe {
             let mask = self
                 .factory
@@ -1134,12 +1216,16 @@ impl Gfx {
             ManuallyDrop::drop(&mut p.opacityBrush);
         }
     }
-    /// There above `from`, gone below `to`.
-    fn fade(&self, from: f32, to: f32) -> Result<ID2D1LinearGradientBrush> {
+    /// There in the middle of the box; fading to nothing over `top` at its upper end and over `bottom` at its lower one.
+    fn fade(&self, r: Rect, top: f32, bottom: f32) -> Result<ID2D1LinearGradientBrush> {
         let stop = |position: f32, a: f32| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a } };
+        let high = r.h.max(1.0);
+        let first = (top / high).clamp(0.0, 1.0);
+        let last = (1.0 - bottom / high).clamp(first, 1.0);
+        let all = [stop(0.0, if top > 0.5 { 0.0 } else { 1.0 }), stop(first, 1.0), stop(last, 1.0), stop(1.0, if bottom > 0.5 { 0.0 } else { 1.0 })];
         unsafe {
-            let stops = self.dc.cast::<ID2D1RenderTarget>()?.CreateGradientStopCollection(&[stop(0.0, 1.0), stop(1.0, 0.0)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
-            self.dc.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: pt((0.0, from)), endPoint: pt((0.0, to)) }, None, &stops)
+            let stops = self.dc.cast::<ID2D1RenderTarget>()?.CreateGradientStopCollection(&all, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            self.dc.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: pt((0.0, r.y)), endPoint: pt((0.0, r.bottom())) }, None, &stops)
         }
     }
     fn cut(&self, size: f32) -> &Cut {
@@ -1277,6 +1363,7 @@ fn sane(what: &str, p: &[(f32, f32)]) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]

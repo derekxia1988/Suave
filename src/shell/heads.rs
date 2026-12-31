@@ -169,6 +169,9 @@ impl Shell {
         to(Msg::Toast(crate::os::toast::Event::All(self.whole.news.clone())));
         to(Msg::Clocks(self.planner.timer, self.planner.watch.clone()));
         to(Msg::Awake(self.awake));
+        if self.newer.step != crate::newer::Step::Rest {
+            to(Msg::Update(self.newer.step.clone(), false));
+        }
         self.weather_said().into_iter().for_each(to);
         if let Some(d) = &self.links {
             to(Msg::Desks(d.clone()));
@@ -239,7 +242,7 @@ impl Shell {
                 self.switching = self.elsewhere();
                 self.switching
             }
-            Key::Next | Key::Back | Key::Step(..) | Key::Close => self.switching,
+            Key::Next | Key::Back | Key::Step(..) | Key::Close | Key::Quit | Key::Small => self.switching,
             Key::Choose | Key::Cancel => self.switching.take(),
             _ => None,
         }
@@ -247,6 +250,7 @@ impl Shell {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]

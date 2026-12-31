@@ -41,9 +41,9 @@ impl Shell {
         self.g.alpha = shown * self.anim(&Id::Dock(GAP_ID.into()), 0, meant as u8 as f32, true);
         self.g.fill(r, r.w * 0.28, t.raised);
         let kept = self.dock.carry.as_ref().and_then(|c| c.ids.first()).and_then(|i| self.icons.get(i)).and_then(Option::as_ref);
-        if let Some(b) = kept.and_then(|k| self.g.kept(k)) {
+        if let Some(b) = kept.and_then(|k| self.g.worn(k, self.icon_dress.0)) {
             self.g.alpha *= 0.55;
-            self.g.image(b, r.inset(r.w * 0.1, r.h * 0.1));
+            self.g.image(&b, r.inset(r.w * 0.1, r.h * 0.1));
         }
         self.g.alpha = shown;
     }

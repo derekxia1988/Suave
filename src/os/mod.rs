@@ -2,9 +2,12 @@
 #![allow(dead_code)]
 pub mod apps;
 pub mod asked;
+pub mod away;
 pub mod battery;
+pub mod bin;
 pub mod clip;
 pub mod consent;
+pub mod downloads;
 pub mod drag;
 pub mod dress;
 pub mod edge;
@@ -13,6 +16,8 @@ pub mod falls;
 pub mod feeds;
 pub mod files;
 pub mod gauges;
+pub mod glance;
+pub mod history;
 pub mod jump;
 pub mod keys;
 pub mod light;
@@ -47,14 +52,15 @@ use std::sync::Arc;
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, COINIT_MULTITHREADED};
 use windows::Win32::System::Console::{FreeConsole, GetConsoleMode, GetStdHandle, SetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimePreciseAsFileTime};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Where a thread hands over what it has found.
@@ -163,6 +169,24 @@ pub fn now() -> i64 {
 fn pretended(t: i64) -> i64 {
     static BY: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
     *BY.get_or_init(|| std::env::var("SUAVE_CLOCK").ok().and_then(|v| v.parse::<i64>().ok()).map_or(0, |v| v - t.rem_euclid(86_400)))
+}
+/// By how many seconds the clock on the wall is ahead of Greenwich: whole quarters of an hour.
+pub fn ahead() -> i64 {
+    let world = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    // Between the two looks at the clock a second may have passed. A tour that pretends the time keeps the zone.
+    let wall = since_1970(&unsafe { GetLocalTime() });
+    (wall - world + 450).div_euclid(900) * 900
+}
+/// When that was by the clock on the wall, in seconds as `now` counts them; `at`: in steps of 100 ns since 1601 in Greenwich. By the
+/// rules of that day, also when the clock has been put forward or back since.
+pub fn wall(at: i64) -> Option<i64> {
+    let ft = FILETIME { dwLowDateTime: at as u32, dwHighDateTime: (at >> 32) as u32 };
+    let (mut world, mut here) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    unsafe {
+        FileTimeToSystemTime(&ft, &mut world).ok()?;
+        SystemTimeToTzSpecificLocalTime(None, &world, &mut here).ok()?;
+    }
+    Some(since_1970(&here))
 }
 fn since_1970(t: &SYSTEMTIME) -> i64 {
     // Days since 1970: years begin in March here, so that the leap day is the last of the year.
@@ -331,13 +355,43 @@ fn begins_in(what: &str) -> std::path::PathBuf {
     let own = if path.is_absolute() && path.extension().is_some() { path.parent() } else { None };
     own.map(Into::into).or_else(|| std::env::var_os("USERPROFILE").map(Into::into)).unwrap_or_default()
 }
-/// Open a file, a folder, an address or a page of the settings with whatever is meant for it.
+/// Open a file, a folder, an address or a page of the settings with whatever is meant for it. It comes back when that has been started,
+/// so that the thread that asks may end. Never on the thread that draws: see `open_apart`.
 pub fn open(what: &str) -> bool {
     apps::refresh_variables();
-    let begins = HSTRING::from(begins_in(what).as_path());
-    let done = unsafe { ShellExecuteW(None, None, &HSTRING::from(what), PCWSTR::null(), &begins, SW_SHOWNORMAL) };
-    // By an old custom everything up to 32 is an error.
-    done.0 as usize > 32
+    let (file, begins) = (HSTRING::from(what), HSTRING::from(begins_in(what).as_path()));
+    let ask = |quiet: u32| {
+        let mut how = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC | quiet,
+            lpFile: PCWSTR(file.as_ptr()),
+            lpDirectory: PCWSTR(begins.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        unsafe { ShellExecuteExW(&mut how) }
+    };
+    // Without a box about what is not there. Where no program is chosen for it yet, Windows is let ask which one.
+    match ask(SEE_MASK_FLAG_NO_UI) {
+        Err(e) if e.code() == ERROR_NO_ASSOCIATION.to_hresult() => ask(0).is_ok(),
+        done => done.is_ok(),
+    }
+}
+/// Open it without the thread that draws waiting for it: a page of the settings or a web address can take some hundred milliseconds,
+/// the first time most. Hand on the right to come to the front before this (`window::allow`), while it is still ours.
+pub fn open_apart(what: impl Into<String>) {
+    let what = what.into();
+    apart("open", move || {
+        open(&what);
+    });
+}
+/// A thread for opening something. The shell of Windows wants COM in this way, and not in that of `spawn`.
+pub fn apart(name: &str, work: impl FnOnce() + Send + 'static) {
+    let begun = std::thread::Builder::new().name(name.to_owned()).stack_size(256 << 10).spawn(move || {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        work()
+    });
+    debug_assert!(begun.is_ok(), "no thread for {name}");
 }
 /// Windows lets a program take the keyboard only in answer to an input of its own. This is one: a key that no program knows.
 pub fn earn_focus() {
@@ -349,6 +403,7 @@ pub fn earn_focus() {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]
@@ -358,6 +413,19 @@ mod tests {
         for other in ["ms-settings:about", "https://example.org/a.html", "taskmgr.exe", r"C:\Some folder", ""] {
             assert_eq!(begins_in(other), home, "{other}");
         }
+    }
+    #[test]
+    fn what_is_opened_has_a_thread_of_its_own_as_the_shell_of_windows_wants_it() {
+        use windows::Win32::System::Com::{CoGetApartmentType, APTTYPE, APTTYPEQUALIFIER, APTTYPE_MAINSTA, APTTYPE_STA};
+        let (say, hear) = std::sync::mpsc::channel();
+        apart("opening", move || {
+            let (mut kind, mut how) = (APTTYPE::default(), APTTYPEQUALIFIER::default());
+            let known = unsafe { CoGetApartmentType(&mut kind, &mut how) }.is_ok();
+            say.send((std::thread::current().name().map(str::to_owned), known && (kind == APTTYPE_STA || kind == APTTYPE_MAINSTA))).unwrap();
+        });
+        assert_eq!(hear.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), (Some("opening".to_owned()), true));
+        // What is not there is said at once, and no box comes up about it.
+        assert!(!open(r"C:\nowhere at all\nothing.suave-test"));
     }
     #[test]
     fn tools_of_windows_are_known_by_their_whole_path() {

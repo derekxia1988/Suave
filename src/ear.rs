@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::{Result, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED, WAIT_OBJECT_0};
+use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Media::KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE};
 use windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FORMAT_IEEE_FLOAT};
@@ -75,6 +76,18 @@ pub fn stop() {
     replace(None);
 }
 
+/// The output that somebody has chosen to be listened to; empty: whatever is in use.
+static CHOSEN: Mutex<String> = Mutex::new(String::new());
+/// From the next look on, listen to this one.
+pub fn from(id: &str) {
+    *CHOSEN.lock().unwrap_or_else(|e| e.into_inner()) = id.to_owned();
+}
+fn chosen(devices: &IMMDeviceEnumerator) -> Option<(String, IMMDevice)> {
+    let id = CHOSEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    // One that has been pulled out is not there, and then it goes on without it.
+    (!id.is_empty()).then(|| outputs(devices).into_iter().find(|o| o.0 == id)).flatten()
+}
+
 /// How often to look whether the output is still the one in use.
 const LOOK: Duration = Duration::from_millis(500);
 /// Windows delivers every 10 ms while anything plays. A longer pause than this is silence.
@@ -88,19 +101,47 @@ fn run(stop: &Handle, post: &Post<[f32; BANDS]>) -> Result<()> {
     let mut meter = Meter::new(48_000);
     let mut stream: Option<Stream> = None;
     let mut looked: Option<Instant> = None;
+    // The output in use, and how many looks long it has said that it plays while nothing was heard.
+    let (mut first, mut deaf) = (None, 0);
+    // It is another one that is listened to, for the one in use gives nothing.
+    let mut aside = false;
     // When Windows last delivered, up to when the meter has been given something, and when it last made a picture.
     let (mut heard, mut fed, mut made) = (Instant::now(), Instant::now(), Instant::now());
     loop {
         if looked.is_none_or(|t| t.elapsed() >= LOOK) {
             looked = Some(Instant::now());
             // The output may have changed, vanished, or been taken by one program for itself.
-            let now = default_output(&devices);
-            if now.as_ref().map(|n| &n.0) != stream.as_ref().map(|s| &s.id) {
+            let wish = chosen(&devices);
+            let told = wish.is_some();
+            let now = wish.or_else(|| default_output(&devices));
+            let id = now.as_ref().map(|n| n.0.clone());
+            if id != first || stream.is_none() {
                 // The old device is let go of before the next one is asked for.
                 drop(stream.take());
-                stream = now.and_then(|(id, d)| Stream::open(&d, id, &ready).ok());
+                (first, deaf, aside) = (id, 0, false);
+                stream = now.and_then(|(_, d)| Stream::open(&d, &ready).ok());
                 if let Some(s) = &stream {
                     meter.tune(s.format.rate);
+                }
+            } else if meter.still < LONG || told {
+                deaf = 0;
+            } else if let Some((_, d)) = now {
+                deaf = if loudness(&d) > PLAYS { deaf + 1 } else { 0 };
+                if deaf >= PATIENT && aside {
+                    // Nothing comes out there either, and the one in use may give something by now: from the beginning.
+                    stream = None;
+                } else if deaf >= PATIENT {
+                    deaf = 0;
+                    let others: Vec<_> = outputs(&devices).into_iter().filter(|o| Some(&o.0) != first.as_ref()).collect();
+                    let loud: Vec<f32> = others.iter().map(|o| loudness(&o.1)).collect();
+                    if let Some((_, d)) = plays_most(&loud).and_then(|n| others.into_iter().nth(n)) {
+                        // Only given up for one that can be heard.
+                        if let Ok(s) = Stream::open(&d, &ready) {
+                            meter.tune(s.format.rate);
+                            stream = Some(s);
+                            aside = true;
+                        }
+                    }
                 }
             }
         }
@@ -152,6 +193,29 @@ fn default_output(devices: &IMMDeviceEnumerator) -> Option<(String, IMMDevice)> 
         let id = owned(d.GetId().ok()?);
         Some((id, d))
     }
+}
+
+/// A device that is only made of software, as some headsets bring one for their surround sound, may play and still give whoever listens
+/// nothing but silence: what it plays comes out of another one. An output that says that it is louder than this plays something.
+const PLAYS: f32 = 0.005;
+/// So many looks it may say so while nothing is heard, before the one is looked for that can be heard.
+const PATIENT: u32 = 2;
+/// The one that plays the loudest, if any does.
+fn plays_most(all: &[f32]) -> Option<usize> {
+    (0..all.len()).filter(|n| all[*n] > PLAYS).max_by(|a, b| all[*a].total_cmp(&all[*b]))
+}
+/// All outputs that are there.
+fn outputs(devices: &IMMDeviceEnumerator) -> Vec<(String, IMMDevice)> {
+    let one = |all: &IMMDeviceCollection, n| unsafe {
+        let d = all.Item(n).ok()?;
+        Some((owned(d.GetId().ok()?), d))
+    };
+    let all = unsafe { devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }.ok();
+    all.map_or(vec![], |all| (0..unsafe { all.GetCount() }.unwrap_or(0)).filter_map(|n| one(&all, n)).collect())
+}
+/// How loud an output is just now, by its own word.
+fn loudness(d: &IMMDevice) -> f32 {
+    unsafe { d.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).and_then(|m| m.GetPeakValue()) }.unwrap_or(0.0)
 }
 
 /// How the samples of the mix are laid out.
@@ -207,13 +271,12 @@ impl Format {
 
 /// A copy of everything the output plays.
 struct Stream {
-    id: String,
     client: IAudioClient,
     capture: IAudioCaptureClient,
     format: Format,
 }
 impl Stream {
-    fn open(d: &IMMDevice, id: String, ready: &Handle) -> Result<Self> {
+    fn open(d: &IMMDevice, ready: &Handle) -> Result<Self> {
         unsafe {
             let client: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
             let mix = client.GetMixFormat()?;
@@ -227,7 +290,7 @@ impl Stream {
             client.SetEventHandle(ready.0)?;
             let capture = client.GetService()?;
             client.Start()?;
-            Ok(Self { id, client, capture, format })
+            Ok(Self { client, capture, format })
         }
     }
     /// Hand all that has arrived to the meter; says whether anything had.
@@ -551,6 +614,7 @@ fn height(over: f32) -> f32 {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 
@@ -839,6 +903,47 @@ mod tests {
     }
 
     /// Not a check but a measurement: `cargo test --release -- --ignored --nocapture`.
+    #[test]
+    fn where_the_sound_comes_out_is_the_loudest_that_plays() {
+        assert_eq!(plays_most(&[0.0, 0.2, 0.95, 0.0]), Some(2));
+        assert_eq!((plays_most(&[0.0, 0.001]), plays_most(&[]), plays_most(&[f32::NAN, 0.3])), (None, None, Some(1)));
+    }
+    /// The whole way, with what plays on this computer just now.
+    #[test]
+    #[ignore = "listens to what is played"]
+    fn the_bars_move_while_something_plays() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        listen(std::sync::Arc::new(move |b| _ = tx.send(b)));
+        let begun = Instant::now();
+        let mut top = 0.0f32;
+        while begun.elapsed() < Duration::from_secs(4) {
+            top = rx.recv_timeout(Duration::from_millis(100)).map_or(top, |b: [f32; BANDS]| b.into_iter().fold(top, f32::max));
+        }
+        stop();
+        println!("the highest bar: {top:.2}");
+        assert!(top > 0.3);
+    }
+    /// Says how loud each output is to a new listener just now, and nothing of what is played.
+    #[test]
+    #[ignore = "listens to what is played"]
+    fn what_a_new_listener_hears() {
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        let devices: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.unwrap();
+        let first = default_output(&devices).unwrap().0;
+        for (id, d) in outputs(&devices) {
+            let ready = Handle::event(false).unwrap();
+            let is_first = id == first;
+            let Ok(s) = Stream::open(&d, &ready) else { continue };
+            let (mut meter, mut said, mut heard, begun) = (Meter::new(s.format.rate), 0.0f32, 0.0f32, Instant::now());
+            while begun.elapsed() < Duration::from_millis(700) {
+                s.drain(&mut meter).unwrap();
+                heard = meter.ring.iter().fold(heard, |a, v| a.max(v.abs()));
+                said = said.max(loudness(&d));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            println!("{}: the device says {said:.3}, a listener hears {heard:.3}, {:?}", if is_first { "the default" } else { "another" }, s.format);
+        }
+    }
     #[test]
     #[ignore]
     fn how_soon_a_tone_shows() {

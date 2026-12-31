@@ -55,7 +55,7 @@ impl Shell {
         }
     }
     /// Who says that there is something unsaved, in the title or to Windows. On a tour only made-up windows are asked.
-    fn may_lose(&self) -> Option<String> {
+    pub(crate) fn may_lose(&self) -> Option<String> {
         if self.discreet && !self.staged {
             return None;
         }

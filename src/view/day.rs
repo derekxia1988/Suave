@@ -141,7 +141,7 @@ impl Shell {
                     let x = row.x + 16.0 + column + 12.0;
                     let mut end = row.right() - 8.0;
                     if own && self.diary.asked == Some((h.key, start)) {
-                        for (id, word) in [(Id::KeepIt, "Keep"), (Id::AllDays(h.key), "All"), (Id::ThisDay(h.key, start), "This day")] {
+                        for (id, word) in [(Id::KeepIt, "Keep"), (Id::AllDays(h.key), "Delete all"), (Id::ThisDay(h.key, start), "Delete one")] {
                             let wide = self.g.width(word, 12.0, 600).ceil() + 20.0;
                             let b = rect(end + 4.0 - wide, row.y + 2.0, wide, row.h - 4.0);
                             let (hot, down) = self.feel(&id);

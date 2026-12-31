@@ -206,6 +206,7 @@ fn span(s: &str, named: bool) -> Option<u32> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     fn s(n: u64) -> Duration {

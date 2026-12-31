@@ -86,6 +86,7 @@ pub fn dominant(bgra: &[u8]) -> Option<Colour> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 

@@ -21,13 +21,19 @@ impl Shell {
             return;
         }
         let at = self.page_at(self.page);
-        let right = at.right();
-        // A longer page is uncovered from the top; its end comes out of the dark instead of from behind a knife.
-        let to_go = (self.quick_d.goal - self.quick_d.x).abs().max(self.page_h(self.page) - self.quick_h() - self.page_up.x);
-        let soft = if self.bar_at == Side::Top { (to_go * 1.5).clamp(0.0, 40.0) } else { 0.0 };
-        self.g.clip_soft(self.end_hanging(4.0), 34.0, soft);
+        // A longer page is uncovered from the top; its end comes out of the dark instead of from behind a knife. With the bar
+        // elsewhere, only what is left to scroll does, at the end of the panel.
+        let left = self.page_h(self.page) - self.quick_h() - self.page_up.x;
+        let to_go = if self.bar_at == Side::Top { (self.quick_d.goal - self.quick_d.x).abs().max(left) } else { left };
+        let soft = (to_go * 1.5).clamp(0.0, 40.0);
+        let mut shown = self.end_hanging(4.0);
+        if self.bar_at != Side::Top && self.page_h(self.page) > self.quick_h() {
+            let end = self.end_box(self.hung(self.page.wide()), self.quick_h()).bottom();
+            shown.h = shown.h.min(end - shown.y).max(0.0);
+        }
+        self.g.clip_soft(shown, 34.0, soft);
         // By the narrowest there is: what is wider is uncovered as the panel widens, and is not made small first.
-        self.grown_end(QUICK_W, p);
+        self.grown_end(self.hung(QUICK_W), p);
         let spots = self.spots.len();
         let y = at.y + self.pad(TOP, END);
         let t = self.page_in.x;
@@ -35,25 +41,25 @@ impl Shell {
         // From one page of the settings to another the list stays, and only what is beside it changes.
         let beside = self.page.setting().is_some() && self.page_was.setting().is_some() && t < 1.0;
         if beside {
-            self.page_list(p, right - SETTINGS_W + 18.0, y);
+            self.page_list(p, at.x + 18.0, y);
         }
         if t < 1.0 {
             self.veil = (smooth(1.0 - t * 2.2), if beside { 0.0 } else { -34.0 * way * t });
             if self.veil.0 > 0.01 {
                 let (kept, pulled) = (self.spots.len(), self.tracks.len());
                 if beside {
-                    self.setting(self.page_was, p, right - SETTINGS_W + 18.0, y - 14.0 * way * t, 0.0);
+                    self.setting(self.page_was, p, at.x + 18.0, y - 14.0 * way * t, self.page_up_was);
                 } else {
-                    self.leaf(self.page_was, p, 0.0);
+                    self.leaf(self.page_was, p, self.page_up_was);
                 }
                 self.spots.truncate(kept);
                 self.tracks.truncate(pulled);
             }
         }
-        let up = self.page_up.x;
+        let up = self.page_up.x + self.stretch.x;
         if beside {
             self.veil = (smooth(t * 1.5 - 0.5), 0.0);
-            self.setting(self.page, p, right - SETTINGS_W + 18.0, y + 14.0 * way * (1.0 - t), up);
+            self.setting(self.page, p, at.x + 18.0, y + 14.0 * way * (1.0 - t), up);
         } else {
             self.veil = (smooth(t * 1.5 - 0.5), 34.0 * way * (1.0 - t));
             self.leaf(self.page, p, up);
@@ -114,12 +120,12 @@ impl Shell {
     }
     /// Where a page comes to stand.
     fn page_at(&self, page: Page) -> Rect {
-        self.end_box(page.wide(), self.page_h(page).min(self.page_most()))
+        self.end_box(self.hung(page.wide()), self.page_h(page).min(self.page_most()))
     }
     /// `up`: how far the page is scrolled.
     fn leaf(&mut self, page: Page, p: f32, up: f32) {
         let at = self.page_at(page);
-        let (x, w) = (at.x + 18.0, page.wide() - 36.0);
+        let (x, w) = (at.x + 18.0, self.hung(page.wide()) - 36.0);
         let top = at.y + self.pad(TOP, END);
         let y = top - up;
         let end = match page {
@@ -380,13 +386,15 @@ impl Shell {
 
         let word = |on: bool| if on { "On" } else { "Off" };
         let night = self.current.night.is_some_and(|n| n.on);
-        let hour = |m: i64| crate::base::date::clock(m * 60, self.clock24);
+        let [evening, morning] = crate::shell::daylight::night_times(&self.prefs, crate::os::now(), crate::os::ahead());
+        let clock24 = self.clock24;
+        let hour = |s: i64| crate::base::date::clock(s, clock24);
         let nightly = if !self.prefs.evening {
             word(night).into()
         } else if night {
-            format!("Until {}", hour(crate::os::night::MORNING))
+            format!("Until {}", hour(morning))
         } else {
-            format!("From {}", hour(crate::os::night::EVENING))
+            format!("From {}", hour(evening))
         };
         self.part(p, 1, FROM);
         let c = rect(x, y, w, 60.0).split(2, 8.0);
@@ -394,7 +402,11 @@ impl Shell {
         self.switch_tile(Id::Night, c[1], night, i::NIGHT, ("Night light", &nightly));
         y += 68.0;
         let c = rect(x, y, w, 60.0).split(2, 8.0);
-        self.switch_tile(Id::Set(Opt::Quiet, 0), c[0], self.prefs.quiet, i::QUIET, ("Do not disturb", word(self.prefs.quiet)));
+        let quiet = match self.prefs.quiet_until {
+            until if self.prefs.quiet && until != 0 => format!("Until {}", hour(until.rem_euclid(86_400))),
+            _ => word(self.prefs.quiet).into(),
+        };
+        self.switch_tile(Id::Set(Opt::Quiet, 0), c[0], self.prefs.quiet, i::QUIET, ("Do not disturb", &quiet));
         self.switch_tile(Id::Awake, c[1], self.awake, i::AWAKE, ("Keep awake", word(self.awake)));
         y += 72.0;
 

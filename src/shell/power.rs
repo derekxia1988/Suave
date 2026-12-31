@@ -84,21 +84,21 @@ impl Shell {
         };
         n.on = !n.on;
         let on = n.on;
-        self.sys.night(Some(on), None, self.prefs.evening);
+        self.sys.night(Some(on), None, daylight::nightly(&self.prefs));
         self.night_moves();
         self.settle();
     }
     pub(super) fn warmth(&mut self, v: f32) {
         if let Some(n) = &mut self.current.night {
             n.warmth = v;
-            self.sys.night(None, Some(v), self.prefs.evening);
+            self.sys.night(None, Some(v), daylight::nightly(&self.prefs));
         }
     }
     /// See that the screens are as warm as was chosen: Windows forgets it when one is plugged in or wakes up, and some games do as well.
     pub fn night_look(&mut self) {
         if self.leads() {
             self.current.look = Instant::now() + MINUTE;
-            self.sys.night(None, None, self.prefs.evening);
+            self.sys.night(None, None, daylight::nightly(&self.prefs));
         }
     }
     /// With every minute of the clock, which wakes us anyway.

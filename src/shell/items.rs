@@ -20,8 +20,21 @@ pub struct Items {
     pub mic: Vec<String>,
     pub camera: Vec<String>,
     watch: Option<consent::Watch>,
+    /// The minute in which the clock was last looked at, and what Windows was last told to be.
+    pub minute: i64,
+    pub windows_set: Option<bool>,
 }
 
+/// Each name once, in the order they come: one program may be written down in two ways.
+fn once(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut all: Vec<String> = vec![];
+    for name in names {
+        if !all.contains(&name) {
+            all.push(name);
+        }
+    }
+    all
+}
 impl Shell {
     pub fn items_begin(&mut self) {
         if self.discreet {
@@ -54,7 +67,7 @@ impl Shell {
         }
         if self.prefs.quiet != was.quiet {
             if self.prefs.quiet {
-                self.whole.now = None;
+                (self.whole.now, self.whole.next) = (None, None);
             }
             if !self.whole.on && !self.discreet {
                 toast::banners(!self.prefs.quiet);
@@ -158,9 +171,7 @@ impl Shell {
             if self.items.watch.is_none() {
                 return vec![];
             }
-            let mut names: Vec<String> = consent::at_it(consent::LIST, what).iter().map(|key| self.called_by(key)).collect();
-            names.dedup();
-            names
+            once(consent::at_it(consent::LIST, what).iter().map(|key| self.called_by(key)))
         });
         if (&mic, &camera) != (&self.items.mic, &self.items.camera) {
             (self.items.mic, self.items.camera) = (mic, camera);
@@ -173,7 +184,31 @@ impl Shell {
         if key.contains('\\') {
             return self.called.entry(key.into()).or_insert_with(|| window::describe(key)).clone();
         }
-        let app = self.apps.apps.iter().find(|a| a.id.split_once('!').is_some_and(|(family, _)| family.eq_ignore_ascii_case(key)));
-        app.map_or_else(|| consent::plain(key), |a| a.name.clone())
+        of_store(&self.apps.apps, key)
+    }
+}
+/// An app of the Store by the name of its family: Windows writes down no more of it.
+fn of_store(apps: &[crate::os::apps::App], family: &str) -> String {
+    let app = apps.iter().find(|a| a.id.split_once('!').is_some_and(|(f, _)| f.eq_ignore_ascii_case(family)));
+    app.map_or_else(|| consent::plain(family), |a| a.name.clone())
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_program_is_named_once() {
+        let names = ["Camera", "Call", "Camera", "Call", "Recorder"].map(String::from);
+        assert_eq!(once(names.into_iter()), ["Camera", "Call", "Recorder"]);
+    }
+    #[test]
+    fn who_listens_is_called_as_the_search_calls_it_where_it_is_known() {
+        let app = |id: &str, name: &str| crate::os::apps::App { id: id.into(), name: name.into(), exe: String::new() };
+        let apps = [app("Microsoft.WindowsCamera_8wekyb3d8bbwe!App", "Camera"), app(r"C:\Tools\a!b.exe", "Odd")];
+        assert_eq!(of_store(&apps, "microsoft.windowscamera_8WEKYB3D8BBWE"), "Camera");
+        // One that is not in the list still gets a name one can read, and part of a family is not the family.
+        let other = of_store(&apps, "Microsoft.Windows_8wekyb3d8bbwe");
+        assert!(other != "Camera" && !other.is_empty() && !other.contains("8wekyb"), "{other}");
     }
 }

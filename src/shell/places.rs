@@ -117,7 +117,7 @@ impl Shell {
                 let (w, h) = self.home_size();
                 self.pill_box_of(w, h)
             }
-            Panel::Quick => self.end_box(self.page.wide(), self.quick_h()),
+            Panel::Quick => self.end_box(self.hung(self.page.wide()), self.quick_h()),
             Panel::Start => self.dock_box_of(self.start_wide(), self.start_h()),
             Panel::Sheet => self.pill_box_of(self.sheet_w(), self.sheet_h()),
             Panel::Session => self.pill_box_of(self.session_w(), self.session_h()),
@@ -128,7 +128,8 @@ impl Shell {
     /// What hangs from the middle of the bar as it is now, `long` along it, with `into` of the bar.
     pub fn hanging(&self, long: f32, into: f32) -> Rect {
         let (bar, screen) = (self.bar_at, self.screen());
-        bar.rect(screen, bar.length(screen) / 2.0 - long / 2.0, long, self.bar() - into, into + self.pill_d.x)
+        let gone = self.gone_with(1);
+        bar.rect(screen, bar.length(screen) / 2.0 - long / 2.0, long, self.bar() - into, into + self.pill_d.x).moved(gone.0, gone.1)
     }
     /// The pill as it is now, from the edge of the screen.
     pub fn pill_box(&self) -> Rect {
@@ -151,8 +152,8 @@ impl Shell {
             let out = [
                 self.open.filter(|p| *p != Panel::Start).and_then(|p| self.panel_box(p)),
                 choosing,
-                self.song.as_ref().filter(|_| quiet).map(|_| self.over_bar_box(SONG.0, SONG.1)),
-                self.whole.now.as_ref().filter(|_| self.open.is_none()).map(|_| self.end_box(NEWS.0, NEWS.1)),
+                (quiet && self.song_in.goal > 0.0).then(|| self.over_bar_box(SONG.0, SONG.1)),
+                (self.news_in.goal > 0.0).then(|| self.end_box(self.hung(NEWS.0), NEWS.1)),
             ];
             return out.into_iter().flatten().any(|b| meet(b, dock.inset(-8.0, -8.0)));
         }
@@ -186,7 +187,7 @@ impl Shell {
             Some(Panel::Start) => v.extend(self.panel_box(Panel::Start).map(|b| self.search_reach(b))),
             _ => {}
         }
-        if self.song.is_some() {
+        if self.song_in.goal > 0.0 {
             v.push(bar.to_edge(screen, self.over_bar_box(SONG.0, SONG.1)));
         }
         if self.open != Some(Panel::Start) {
@@ -199,14 +200,14 @@ impl Shell {
             v.push(dock.rect(screen, mid - long / 2.0, long, from, deep - from));
         }
         let end = |w, h| to_far_end(bar, screen, bar.to_edge(screen, self.end_box(w, h)));
-        if self.whole.now.is_some() && self.open.is_none() {
-            v.push(end(NEWS.0, NEWS.1));
+        if self.news_in.goal > 0.0 {
+            v.push(end(self.hung(NEWS.0), NEWS.1));
         }
         if let Some(s) = self.whole.seen() {
             v.push(bar.to_edge(screen, self.over_bar_box(self.switch_w(s.all.len()).0, self.switch_h())));
         }
         if self.open == Some(Panel::Quick) {
-            v.push(end(self.page.wide(), self.quick_h()));
+            v.push(end(self.hung(self.page.wide()), self.quick_h()));
         }
         if self.dock.up {
             // From the face of the dock to a little beyond what has come out.
@@ -214,7 +215,13 @@ impl Shell {
             let (along, out) = dock.of(screen, b.middle());
             let (long, deep) = dock.turn(b.w, b.h);
             let from = self.dock_lift() + self.dock_h() - 8.0;
-            v.push(dock.rect(screen, along - long / 2.0, long, from, out + deep / 2.0 + 4.0 - from));
+            if long > 0.0 {
+                v.push(dock.rect(screen, along - long / 2.0, long, from, out + deep / 2.0 + 4.0 - from));
+            }
+            v.extend(self.fan_hits());
+        }
+        if !self.glance.path.is_empty() {
+            v.push(self.glance.there());
         }
         if self.over_up() {
             // Every click is for it, also beside the miniatures.

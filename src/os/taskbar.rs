@@ -474,22 +474,31 @@ fn place_of(bar: HWND) -> (RECT, RECT) {
 /// Start a program without handing any of our handles on: a console that waits for the end of our output would otherwise wait for
 /// the end of that program. It does not die with whatever job we are in either, if we are allowed to say so.
 pub(crate) fn start(exe: &Path, args: &str) -> Option<Owned<HANDLE>> {
+    start_or(exe, args).ok()
+}
+/// The same, with the number by which Windows says why it could not be made.
+pub(crate) fn start_or(exe: &Path, args: &str) -> Result<Owned<HANDLE>, i32> {
     let line = format!("\"{}\" {args}", exe.display());
     // Not our folder, which would be in use for as long as it runs.
     let folder = std::env::var_os("USERPROFILE").map(|p| HSTRING::from(p.as_os_str()));
     let folder = folder.as_ref().map_or(PCWSTR::null(), |f| PCWSTR(f.as_ptr()));
+    let mut why = 0;
     for how in [CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW] {
         let mut line: Vec<u16> = line.encode_utf16().chain([0]).collect();
         let looks = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
         let mut new = PROCESS_INFORMATION::default();
         unsafe {
-            if CreateProcessW(&HSTRING::from(exe), Some(PWSTR(line.as_mut_ptr())), None, None, false, how, None, folder, &looks, &mut new).is_ok() {
-                let _ = CloseHandle(new.hThread);
-                return Some(Owned::new(new.hProcess));
+            match CreateProcessW(&HSTRING::from(exe), Some(PWSTR(line.as_mut_ptr())), None, None, false, how, None, folder, &looks, &mut new) {
+                Ok(()) => {
+                    let _ = CloseHandle(new.hThread);
+                    return Ok(Owned::new(new.hProcess));
+                }
+                // As Windows counts its errors, without what makes a result of them.
+                Err(e) => why = e.code().0 & 0xFFFF,
             }
         }
     }
-    None
+    Err(why)
 }
 /// By which the guard of this program knows that it is meant to end. The same for every process that was started from that file,
 /// so that the installer can say it too.
@@ -847,6 +856,7 @@ pub fn session_ends() {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]

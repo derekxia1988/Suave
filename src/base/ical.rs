@@ -74,6 +74,7 @@ pub struct Calendar {
 }
 impl Calendar {
     #[cfg(test)]
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -495,6 +496,25 @@ impl<'a> Local<'a> {
         let to = self.name(zone);
         self.clocks.wall(to, utc).unwrap_or(s.wall())
     }
+    /// The moment of a stamp as Greenwich counts it; one without a zone is read in `zone`. None where no zone says.
+    fn moment(&mut self, s: Stamp, zone: Zone) -> Option<i64> {
+        let of = if s.zone == Zone::Floating { zone } else { s.zone };
+        if of == Zone::Floating {
+            return None;
+        }
+        let name = self.name(of);
+        self.clocks.utc(name, s.wall())
+    }
+    /// The time of this computer so many minutes after a time of a zone. Counted in Greenwich, so that a change to or from
+    /// summer time on the way is neither lost nor made up.
+    fn later(&mut self, wall: i64, zone: Zone, minutes: i64) -> Option<i64> {
+        if zone == Zone::Floating {
+            return None;
+        }
+        let name = self.name(zone);
+        let utc = self.clocks.utc(name, wall)?;
+        self.clocks.wall(None, utc + minutes)
+    }
     /// How long it lasts: days for whole days, else minutes.
     fn length(&mut self, i: &Item) -> i64 {
         if i.start.min.is_none() {
@@ -505,7 +525,11 @@ impl<'a> Local<'a> {
             return days.clamp(1, 3660);
         }
         let minutes = match i.end {
-            Some(e) => self.there(e, i.start.zone) - i.start.wall(),
+            // By the moments, where both are known: an hour across the start of summer time is still one hour.
+            Some(e) => match (self.moment(i.start, i.start.zone), self.moment(e, i.start.zone).filter(|_| e.min.is_some())) {
+                (Some(a), Some(b)) => b - a,
+                _ => self.there(e, i.start.zone) - i.start.wall(),
+            },
             None => i.lasts.unwrap_or(0),
         };
         minutes.clamp(0, 3660 * DAY)
@@ -612,7 +636,7 @@ pub fn happenings(cal: &Calendar, number: usize, from: Date, to: Date, clocks: &
                 (d, d + length - 1, None, true)
             } else {
                 let (a, known) = local.here(wall, i.start.zone);
-                let b = a + length;
+                let b = local.later(wall, i.start.zone, length).unwrap_or(a + length);
                 // One that ends at midnight is over before the next day.
                 let end_day = if b > a && b.rem_euclid(DAY) == 0 { b.div_euclid(DAY) - 1 } else { b.div_euclid(DAY) };
                 (a.div_euclid(DAY), end_day, Some((a.rem_euclid(DAY) as u16, b.rem_euclid(DAY) as u16)), known)
@@ -638,6 +662,7 @@ pub fn happenings(cal: &Calendar, number: usize, from: Date, to: Date, clocks: &
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub mod tests {
     use super::*;
 
@@ -893,6 +918,45 @@ pub mod tests {
         ] {
             assert!(rule(bad, &mut vec![]).is_none(), "{bad}");
         }
+    }
+    /// Clocks that leap from 2:00 to 3:00 on 14 March 2027, at 7:00 in Greenwich, as those of New York do: the zone "Leaps",
+    /// and this computer too where `here` says so.
+    struct Summer {
+        here: bool,
+    }
+    impl Summer {
+        fn leaps(&self, zone: Option<&str>) -> bool {
+            zone == Some("Leaps") || zone.is_none() && self.here
+        }
+    }
+    impl Clocks for Summer {
+        fn utc(&mut self, zone: Option<&str>, wall: i64) -> Option<i64> {
+            let summer = wall >= d(2027, 3, 14).number() * DAY + 3 * 60;
+            Some(if self.leaps(zone) { wall + if summer { 240 } else { 300 } } else { wall })
+        }
+        fn wall(&mut self, zone: Option<&str>, utc: i64) -> Option<i64> {
+            let summer = utc >= d(2027, 3, 14).number() * DAY + 7 * 60;
+            Some(if self.leaps(zone) { utc - if summer { 240 } else { 300 } } else { utc })
+        }
+    }
+    #[test]
+    fn an_hour_across_the_start_of_summer_time_is_one_hour() {
+        let times = |event: &str, here: bool| {
+            let text = format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\n{event}\nSUMMARY:x\nEND:VEVENT\nEND:VCALENDAR\n");
+            let mut out = vec![];
+            happenings(&parse(text.as_bytes()).unwrap(), 1, d(2027, 3, 1), d(2027, 3, 31), &mut Summer { here }, &mut out);
+            out.iter().map(|h| h.time.unwrap()).collect::<Vec<_>>()
+        };
+        // Written in Greenwich, seen where the clocks leap: from 1:30 to 3:30.
+        assert_eq!(times("DTSTART:20270314T063000Z\nDTEND:20270314T073000Z", true), [(90, 210)]);
+        // Written where they leap, seen in Greenwich: from 6:30 to 7:30.
+        assert_eq!(times("DTSTART;TZID=Leaps:20270314T013000\nDTEND;TZID=Leaps:20270314T033000", false), [(390, 450)]);
+    }
+    #[test]
+    fn every_second_day_of_another_calendar() {
+        let text = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20270104T100000\nRRULE:FREQ=DAILY;INTERVAL=2\nSUMMARY:x\nEND:VEVENT\nEND:VCALENDAR\n";
+        let days: Vec<u8> = of(text, d(2027, 1, 1), d(2027, 1, 10)).iter().map(|h| h.2).collect();
+        assert_eq!(days, [4, 6, 8, 10]);
     }
     #[test]
     fn so_many_zones_and_no_more() {

@@ -17,6 +17,7 @@ use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -118,6 +119,8 @@ impl Windows {
     }
     /// What is known about one window, also one on another desktop.
     pub fn about(&self, id: isize) -> Window {
+        // The picture Windows shows of one that hangs belongs to Windows; what is asked is who hangs.
+        let id = if class_is_ghost(hwnd(id)) { super::id(twin(hwnd(id), false)) } else { id };
         if let Some(k) = self.known.iter().find(|k| k.id == id) {
             return k.window();
         }
@@ -331,6 +334,10 @@ pub enum Change {
     Flash(isize),
     /// The window in front types with another keyboard layout.
     Tongue,
+    /// This minimised window is coming up again, whoever brought it. Told every time.
+    Up(isize),
+    /// A window has been moved or sized by hand and is let go. Nothing of the pointer is heard while that goes on.
+    Dragged,
 }
 /// What the thread that watches knows. Its callbacks may come while another one is at work, so nothing here is ever borrowed.
 struct Watch {
@@ -362,7 +369,7 @@ impl Watch {
             Change::Moved => 2,
             Change::Title => 3,
             // Which window it is would be lost by waiting. Flashes do not come often, and the others cost next to nothing.
-            Change::Flash(_) | Change::Went(_) | Change::Tongue => return (self.post)(c),
+            Change::Flash(_) | Change::Went(_) | Change::Tongue | Change::Up(_) | Change::Dragged => return (self.post)(c),
         };
         let pace = Duration::from_millis(PACE[k]);
         let since = self.last[k].get().map_or(pace, |t| t.elapsed());
@@ -426,8 +433,15 @@ impl Watch {
                 self.follow(h);
                 self.tell(Change::Front);
             }
-            EVENT_SYSTEM_MOVESIZEEND => self.tell(Change::Moved),
-            EVENT_SYSTEM_MINIMIZESTART | EVENT_SYSTEM_MINIMIZEEND => self.tell(Change::List),
+            EVENT_SYSTEM_MOVESIZEEND => {
+                self.tell(Change::Dragged);
+                self.tell(Change::Moved);
+            }
+            EVENT_SYSTEM_MINIMIZESTART => self.tell(Change::List),
+            EVENT_SYSTEM_MINIMIZEEND => {
+                self.tell(Change::Up(id(h)));
+                self.tell(Change::List);
+            }
             _ if !top(h) => {}
             // Not its menus and tooltips. A film may play in a window that belongs to that of the player.
             EVENT_OBJECT_LOCATIONCHANGE if belongs(h) || h == unsafe { GetForegroundWindow() } => self.moved(h),
@@ -540,6 +554,22 @@ pub fn front() -> isize {
     let h = unsafe { GetForegroundWindow() };
     id(if class_is_ghost(h) { twin(h, false) } else { h })
 }
+/// The desktop itself, which reaches over all screens.
+pub fn desktop() -> isize {
+    id(unsafe { GetShellWindow() })
+}
+/// Nothing at all, or the desktop: Windows may give that to any screen, whichever somebody is at.
+pub fn nowhere(id: isize) -> bool {
+    id == 0 || id == desktop() || matches!(class(hwnd(id)).as_str(), "Progman" | "WorkerW") && whose(hwnd(id)).1 == whose(unsafe { GetShellWindow() }).1
+}
+/// Can the keyboard go back to it without taking anybody to another desktop? `same`: the desktop is the one it was used on.
+pub fn kept_here(id: isize, same: bool) -> bool {
+    same && exists(id) && !cloaked(hwnd(id))
+}
+/// Does a window take what it is told, such as to be minimised? Those of an administrator take nothing from us.
+pub fn takes_orders(id: isize) -> bool {
+    super::place::reach(twin(hwnd(id), true))
+}
 /// Is it a window of a program with a frame, or one that fills a screen: something somebody works in, and not the desktop?
 pub fn worked_in(id: isize) -> bool {
     crate::os::dress::framed(hwnd(id)) || fullscreen(id).is_some()
@@ -561,6 +591,39 @@ pub fn lead(one: isize) -> isize {
         }
     }
     one
+}
+/// Snapped to a side or a corner of its screen.
+pub fn arranged(id: isize) -> bool {
+    unsafe { IsWindowArranged(hwnd(id)) }.as_bool()
+}
+pub fn minimised(id: isize) -> bool {
+    unsafe { IsIconic(twin(hwnd(id), true)) }.as_bool()
+}
+/// Where a minimised window will stand when it is back: what is seen of it, and all of it with the edge that nobody sees.
+pub fn will_stand(id: isize) -> Option<(RECT, RECT)> {
+    let h = hwnd(id);
+    let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        if GetWindowPlacement(h, &mut p).is_err() || !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m).as_bool() {
+            return None;
+        }
+        let dpi = GetDpiForWindow(h);
+        let sized = GetWindowLongW(h, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0;
+        let edge = if sized { GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) - 1 } else { 0 };
+        Some(stands(p.rcNormalPosition, p.flags.contains(WPF_RESTORETOMAXIMIZED), m.rcWork, m.rcMonitor, edge.max(0)))
+    }
+}
+/// `normal`: where it stands when it is not maximised, counted from the corner of the room bars leave. `large`: it comes back maximised.
+fn stands(normal: RECT, large: bool, work: RECT, monitor: RECT, edge: i32) -> (RECT, RECT) {
+    let grown = |r: RECT, by: i32| RECT { left: r.left - by, top: r.top - by, right: r.right + by, bottom: r.bottom + by };
+    if large {
+        // Maximised, its frame is all out of sight, also the line that is seen of it otherwise.
+        return (work, grown(work, if edge > 0 { edge + 1 } else { 0 }));
+    }
+    let (x, y) = (work.left - monitor.left, work.top - monitor.top);
+    let all = RECT { left: normal.left + x, top: normal.top + y, right: normal.right + x, bottom: normal.bottom + y };
+    (RECT { left: all.left + edge, right: all.right - edge, bottom: all.bottom - edge, ..all }, all)
 }
 pub fn exists(id: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(id))) }.as_bool()
@@ -732,6 +795,7 @@ fn version(exe: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
@@ -892,9 +956,10 @@ mod tests {
         };
         let told = |c| (vec![c], false);
         let nothing = (vec![], false);
-        assert_eq!(event(EVENT_SYSTEM_MOVESIZEEND, h), told(Change::Moved));
+        assert_eq!(event(EVENT_SYSTEM_MOVESIZEEND, h), (vec![Change::Dragged, Change::Moved], false));
         assert_eq!(event(EVENT_SYSTEM_MINIMIZESTART, h), told(Change::List));
-        assert_eq!(event(EVENT_SYSTEM_MINIMIZEEND, h), told(Change::List));
+        // Which one is coming up is said as well, and never held back.
+        assert_eq!(event(EVENT_SYSTEM_MINIMIZEEND, h), (vec![Change::Up(id(h)), Change::List], false));
         assert_eq!(event(EVENT_OBJECT_LOCATIONCHANGE, h), told(Change::Moved));
         // One that has come is looked at again a moment later; one that goes is not.
         assert_eq!(event(EVENT_OBJECT_SHOW, h), (vec![Change::List], true));
@@ -967,6 +1032,27 @@ mod tests {
         assert!(screen.is_none_or(|s| !covers(id(h), &s, (-30_000, -30_000, 30_000, 30_000))));
         let _ = unsafe { (DestroyWindow(dialog), DestroyWindow(h)) };
         assert!(!exists(id(h)) && whose(h) == (0, 0));
+    }
+    #[test]
+    fn the_desktop_is_no_place_on_a_screen_and_the_keyboard_stays_where_somebody_is() {
+        let h = quiet(WS_OVERLAPPEDWINDOW);
+        // A film stays behind on its screen when the click was on the desktop, whichever screen Windows says that is on.
+        assert!(nowhere(0) && nowhere(desktop()) && !nowhere(id(h)));
+        assert!(kept_here(id(h), true) && !kept_here(id(h), false) && !kept_here(0, true));
+        assert!(takes_orders(id(h)));
+        let _ = unsafe { DestroyWindow(h) };
+        assert!(!kept_here(id(h), true) && !takes_orders(id(h)));
+    }
+    #[test]
+    fn a_window_is_known_to_come_back_where_it_was_or_filling_the_room() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let (monitor, work) = (r(1920, 0, 3840, 1080), r(1920, 48, 3840, 1080));
+        let (seen, all) = stands(r(2013, 100, 2413, 400), false, work, monitor, 7);
+        assert_eq!((all, seen), (r(2013, 148, 2413, 448), r(2020, 148, 2406, 441)));
+        assert_eq!(stands(r(0, 0, 1, 1), true, work, monitor, 7), (work, r(1912, 40, 3848, 1088)));
+        // One without a frame is all there is of it.
+        assert_eq!(stands(r(2013, 100, 2413, 400), false, monitor, monitor, 0).0, r(2013, 100, 2413, 400));
+        assert_eq!(will_stand(0), None);
     }
     #[test]
     fn a_window_is_asked_to_minimise_and_close_as_its_buttons_would() {

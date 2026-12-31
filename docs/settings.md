@@ -23,13 +23,14 @@ The list of pages also has *Windows settings*, which opens those of Windows.
 | Light tint | `light-tint` | Minimum light overlay on Liquid Glass in light mode | 0 to 100 % | 6 % |
 | Dark tint | `dark-tint` | Minimum dark overlay on Liquid Glass in dark mode | 0 to 100 % | 10 % |
 | Auto contrast | `auto-contrast` | Adjust the background under text on Liquid Glass | on, off | on |
-| Looks | | Six looks, one click each | Suave, Glass, Ink, Bloom, Line, Isles | Suave |
+| Looks | | Eight looks, one click each | Suave, Glass, Ink, Bloom, Line, Isles, Crystal, Mono | Suave |
 | Save this look | | Writes the look to `look.toml` | | |
 | Load saved look | | Takes the look from that file | | |
 | Colour | `hue` | Every colour comes from one. From the wallpaper, or your own from the line | 0 to 359 degrees | From the wallpaper |
 | Strength | `vivid` | How strong the colour is | 20 to 170 % | 100 % |
-| Dark or light | `mode` | | As Windows, Dark, Light | As Windows |
-| Night light from 20:00 to 7:00 | `night-light-by-itself` | The [night light](guide.md#night-light) comes on in the evening and goes in the morning | on, off | off |
+| Dark or light | `mode` | *Auto*: [light by day, dark by evening](guide.md#light-by-day-dark-by-evening) | As Windows, Dark, Light, Auto | As Windows |
+| Night light | `night-light-by-itself`, `night-light-by-the-sun` | Whether the [night light](guide.md#night-light) comes and goes by itself: from 20:00 to 7:00, or from sunset to sunrise in the town of the weather | Off, At 20:00, At sunset (with a town) | Off |
+| Icons | `icons-look` | What the app icons look like, in the dock, the search, the switcher and wherever else they stand. See below | As they are, Dark, Tinted, Clear (`plain`, `dark`, `tinted`, `clear`) | As they are |
 | Round corners | `round` | How round the corners are | 55 to 145 % | 100 % |
 | Shadow | `shadow` | How deep the shadow is | 0 to 200 % | 100 % |
 | Frame | `frame` | How wide the frame is beside and below the windows | 0 to 20 | 10 |
@@ -45,10 +46,14 @@ Windows still blurs the background and a reflection follows the pointer along th
 With *Glass*, the background gets brighter above 80 % and small grey words can be harder to read.
 Both kinds of glass turn solid when Windows transparency effects are off, when energy saver is on or in a remote session.
 
-**The six looks** change colour, dark or light, material, shape and speed, and leave the bar, the dock and the search as you
-arranged them. *Suave* is
-as made. *Glass* is frosted liquid glass with round corners. *Ink* is dark, muted and tight. *Bloom* is light, vivid and very round. *Line* and
-*Isles* show the straight bar and the three islands.
+**The eight looks** change colour, dark or light, material, shape, speed and the icons, and leave the bar, the dock and the search
+as you arranged them. *Suave* is as made. *Glass* is frosted liquid glass with round corners. *Ink* is dark, muted and tight. *Bloom* is light,
+vivid and very round. *Line* and *Isles* show the straight bar and the three islands. *Crystal* is clear glass with clear icons, and *Mono*
+tints the icons in the colour of everything else.
+
+**Icons** may stay as their makers drew them, or be made to fit. *Dark* turns white tiles dark and keeps the colours. *Tinted* draws
+every icon in shades of the one colour of Suave, keeping its shapes. *Clear* makes them pale and see-through, which suits glass.
+Pictures of files and the icons of the notification area stay as they are, for they say something.
 
 ## Bar
 
@@ -87,6 +92,7 @@ as made. *Glass* is frosted liquid glass with round corners. *Ink* is dark, mute
 | Reach | `music-reach` | Beside the clock or along the whole bar; for the silk, the aurora and the tide | By the clock, Whole bar | By the clock |
 | Size | `music-size` | How thick its pieces are | Thin, Normal, Wide | Normal |
 | Liveliness | `lively` | How high the music moves | 40 to 180 % | 100 % |
+| Listens to | `music-listens-to` | The output whose sound moves the music, where there are two or more. *Automatic* takes the one in use, and if that plays but gives nothing to listen to, as the surround sound of some headsets, the one where its sound comes out | Automatic, or an output | Automatic |
 
 Names of days and months are in English.
 
@@ -108,6 +114,9 @@ Names of days and months are in English.
 | How much | `swell` | How much larger the icon under the pointer gets | 10 to 80 % | 42 % |
 | Names under the pointer | `labels` | The name of the app | on, off | on |
 | Open apps | `marks` | What marks an open app. Dots show up to three windows | Lines, Dots | Lines |
+| Downloads folder | `dock-downloads` | Your newest downloads as a stack at the end of the dock; at the foot of the page, under *At its end* | on, off | off |
+| Its files come out as | `stack-view` | A fan, or a grid; a grid also where there is no room for a fan | Fan, Grid | Fan |
+| Recycle Bin | `dock-bin` | The Recycle Bin at the end of the dock | on, off | off |
 
 At the bar's side the dock stands on the inner side of the bar and floats there, whatever *Its shape* says, with *Gap to the
 bar* of air between the two. The other settings of a floating dock hold for it. It goes away while a panel of the bar would
@@ -184,6 +193,7 @@ While an own address does not fit, Google is used.
 |---|---|---|---|---|
 | Show them as they arrive | `banners` | A new one hangs from the bar. Off, they wait in the list | on, off | on |
 | Each stays for | `stays` | | 3, 5, 10, 20 seconds | 5 |
+| Group by app | `notification-groups` | The notifications of one app lie as one stack in the list. A click spreads it out | on, off | on |
 
 "Do not disturb" and which apps may say something are chosen in Windows; the button on the page leads there.
 
@@ -195,6 +205,7 @@ While an own address does not fit, Google is used.
 |---|---|---|---|---|
 | Changing desktops | `glide`, `at-once` | *Glide*: the windows glide, the wallpaper and bar stay. *At once*: no movement. *Windows*: left to Windows | Glide, At once, Windows | Glide |
 | Names in all desktops | `names` | The names under the desktops | on, off | on |
+| Corners of the screen | `corner-top-left`, `corner-top-right`, `corner-bottom-left`, `corner-bottom-right` | What happens when the pointer rests in that corner for a moment | Nothing, All desktops, [Desktop](guide.md#the-desktop-and-the-corners), Search, Quick settings, Notifications, Lock; in the file `nothing`, `desks`, `desktop`, `search`, `quick`, `news`, `lock` | Nothing |
 | Show all desktops | | Opens [all desktops](guide.md#all-desktops-at-once) | | |
 | Snap bar of Windows at the top | `snap-bar` | Windows lets a bar of layouts down from the upper edge while you drag a window there. Under a bar at the top only its lip would be seen, so Suave turns it off. While windows tile it is always off. Explorer only looks at this when it starts, so a change counts from the next sign-in on | on, off | off |
 
@@ -204,7 +215,7 @@ While an own address does not fit, Google is used.
 
 | Setting | Key | What it does | As made |
 |---|---|---|---|
-| Look for a new version | | Asks github.com. When a newer one is out, the button updates the installed copy | |
+| Look for a new version | | Asks github.com. When a newer one is out, the button updates the installed copy. With several screens, all show the same | |
 | Look by itself once a day | `update-daily` | The same, at most once a day | off |
 | Project page | | Opens the project on GitHub | |
 | Back to how it was made | | Every setting as at first, after a second click. `look.toml` stays | |
@@ -252,7 +263,7 @@ its settings while you edit, and start it anew right after:
 | Key | Type | Values or limits | As made |
 |---|---|---|---|
 | `material` | word | `"solid"`, `"glass"`, `"liquid-glass"` | `"solid"` |
-| `mode` | word | `"system"`, `"dark"`, `"light"` | `"system"` |
+| `mode` | word | `"system"`, `"dark"`, `"light"`, `"auto"` | `"system"` |
 | `hue` | whole number | degrees, taken round 360; no line: from the wallpaper | no line |
 | `vivid` | number | 0.2 to 1.7 | 1.0 |
 | `clear` | number | 0.0 to 1.0 | 0.5 |
@@ -283,6 +294,9 @@ its settings while you edit, and start it anew right after:
 | `swell` | number | 0.1 to 0.8 | 0.42 |
 | `labels` | true or false | | true |
 | `marks` | word | `"lines"`, `"dots"` | `"lines"` |
+| `dock-downloads` | true or false | | false |
+| `dock-bin` | true or false | | false |
+| `stack-view` | word | `"fan"`, `"grid"` | `"fan"` |
 | `columns` | whole number | 4 to 7 | 5 |
 | `files` | true or false | | true |
 | `web` | true or false | | true |
@@ -295,6 +309,10 @@ its settings while you edit, and start it anew right after:
 | `names` | true or false | | true |
 | `update-daily` | true or false | | false |
 | `night-light-by-itself` | true or false | | false |
+| `night-light-by-the-sun` | true or false | | false |
+| `do-not-disturb` | true or false | | false |
+| `do-not-disturb-until` | whole number | seconds since 1970 by your clock; 0: until turned off | 0 |
+| `dark-by-hand-since`, `dark-by-hand` | a whole number, true or false | kept by Suave: a choice by hand while `mode` is `"auto"` | 0, false |
 
 A "number" may be written with or without a point; a "whole number" without one.
 
@@ -342,8 +360,13 @@ Your events, one line each:
 ```text
 2027-01-16 15:00 dentist
 2027-01-20..2027-01-24 holiday
-2027-02-01 09:30 standup every weekday
+2027-02-01 09:30 standup [every weekday]
+2027-02-02 water plants [every 3 days]
 ```
+
+In brackets after the name stands what else there is to say: `[every day]`, `[every 3 days]`, `[every weekday]`, `[every week]`,
+`[every 2 weeks]`, `[every month]`, `[every year]`, `[until 2027-06-30]`, `[not 2027-03-05]`, `[remind 30 min]`,
+`[remind at time]` and `[no reminder]`.
 
 You can edit it while Suave runs, and another program may keep it the same on two computers: before Suave writes, it takes over what
 is new in it. A line Suave does not understand is kept as it is. A file over 256 KiB, or one that is not UTF-8 text, is left alone.

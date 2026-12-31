@@ -1,7 +1,7 @@
 //! Something in the hand over the dock: what another program drags there, and an app pulled out of the search. The icons move
 //! apart where it would be pinned, and a document or a folder over the middle of an icon is opened with that app. What another
 //! program drags also brings up the windows of the app it rests on. Only what there is while something is carried.
-use super::super::{Id, Panel, Shell, Slot};
+use super::super::{stack, Id, Panel, Shell, Slot};
 use crate::base::drops::{self, Allow, Along, Kind, Land, Thing};
 use crate::base::pins;
 use crate::motion::Spring;
@@ -69,16 +69,18 @@ impl Shell {
     /// The apps in the dock as they stand with no gap among them: their ids, the middle of each along the dock, and how many of the
     /// first are pinned.
     fn without_gap(&self) -> (Vec<String>, Vec<f32>, usize) {
-        let ids: Vec<String> = self.slots.iter().filter(|s| s.there.goal > 0.0 && !ghost(&s.id)).map(|s| s.id.clone()).collect();
+        let ids: Vec<String> = self.slots.iter().filter(|s| s.there.goal > 0.0 && !ghost(&s.id) && !stack::is_end(&s.id)).map(|s| s.id.clone()).collect();
         let (icon, step) = (self.icon(), self.icon() + self.dock_space());
-        let left = self.dock_mid() - (ids.len() as f32 * step - self.dock_space()) / 2.0;
+        // The stack and the Recycle Bin stand beyond the apps, and nothing lands after them.
+        let ends = self.slots.iter().filter(|s| s.there.goal > 0.0 && stack::is_end(&s.id)).count() as f32 * step + self.dock_leads(|s| s.goal);
+        let left = self.dock_mid() - (ids.len() as f32 * step - self.dock_space() + ends) / 2.0;
         let middles = (0..ids.len()).map(|k| left + k as f32 * step + icon / 2.0).collect();
         let pinned = ids.iter().take_while(|i| self.pinned(i)).count();
         (ids, middles, pinned)
     }
     /// Let the icons make way before the `at`th app, or close the gap again.
     fn open_gap(&mut self, at: Option<usize>) {
-        let real = |s: &Slot| s.there.goal > 0.0 && !ghost(&s.id);
+        let real = |s: &Slot| s.there.goal > 0.0 && !ghost(&s.id) && !stack::is_end(&s.id);
         let now = self.slots.iter().position(|s| s.id == GAP_ID);
         if let (Some(k), Some(i)) = (at, now) {
             if self.slots[..i].iter().filter(|s| real(s)).count() == k {
@@ -196,7 +198,8 @@ impl Shell {
         let under = if inside || !band {
             None
         } else {
-            let found = self.slots.iter().zip(self.dock_places()).find(|(s, (m, size))| s.there.goal > 0.0 && !ghost(&s.id) && (along - m).abs() < size / 2.0);
+            let found =
+                self.slots.iter().zip(self.dock_places()).find(|(s, (m, size))| s.there.goal > 0.0 && !ghost(&s.id) && !stack::is_end(&s.id) && (along - m).abs() < size / 2.0);
             found.map(|(s, _)| s.id.clone())
         };
         // What stands above an icon goes with the pointer.
@@ -247,7 +250,7 @@ impl Shell {
     fn come_up(&mut self, h: isize) {
         self.bud_close();
         if !self.discreet {
-            window::show(h);
+            self.bring_up(h);
             self.look_soon(120);
         }
     }
@@ -409,7 +412,7 @@ impl Shell {
     }
     fn pull_done(&mut self) {
         if !self.discreet && window::front() == self.input && window::exists(self.before) {
-            window::focus(self.before);
+            self.give_back();
         }
         self.settle();
     }

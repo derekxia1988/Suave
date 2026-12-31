@@ -259,6 +259,7 @@ pub fn there(zones: &mut Zones, key: &str, here: i64) -> Option<i64> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]

@@ -195,7 +195,7 @@ impl Shell {
     }
     /// What is seen of a page that is scrolled: from where to where. The names of the settings stay above it.
     pub(crate) fn sight(&self) -> (f32, f32) {
-        let at = self.end_box(self.page.wide(), self.quick_h());
+        let at = self.end_box(self.hung(self.page.wide()), self.quick_h());
         (at.y + if self.page.setting().is_some() { self.pad(quick::TOP, quick::END) + quick::HEAD - 6.0 } else { 0.0 }, at.bottom())
     }
     fn roll(&mut self, by: f32) {
@@ -244,6 +244,7 @@ impl Shell {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::settings::Opt;

@@ -15,7 +15,7 @@ pub(super) const DOT: f32 = 22.0;
 
 impl Shell {
     /// How much of the bar the battery takes.
-    pub(super) fn battery_long(&mut self, b: Battery) -> f32 {
+    pub(super) fn battery_long(&mut self) -> f32 {
         if self.bar_at.upright() {
             if self.prefs.percent {
                 48.0
@@ -23,7 +23,7 @@ impl Shell {
                 34.0
             }
         } else if self.prefs.percent {
-            LONG + NUB + 18.0 + self.g.width(&format!("{} %", b.percent), FIGURES, 600).ceil()
+            LONG + NUB + 18.0 + self.g.width("100 %", FIGURES, 600).ceil()
         } else {
             LONG + NUB + 12.0
         }

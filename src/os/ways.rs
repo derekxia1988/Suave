@@ -25,6 +25,10 @@ pub fn clock24() -> bool {
 fn counts_to_24(said: Option<String>) -> bool {
     said.is_some_and(|v| v == "1")
 }
+/// In which order Windows writes a date: "0" month, day, year; "1" day, month, year; "2" year, month, day.
+pub fn date_order() -> Option<String> {
+    reg::text(Root::User, COUNTRY, "iDate")
+}
 /// Are the decimals of a number written after a comma?
 pub fn decimal_comma() -> bool {
     reg::text(Root::User, COUNTRY, "sDecimal").is_some_and(|v| v == ",")
@@ -55,6 +59,7 @@ pub fn stay_awake(on: bool) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]

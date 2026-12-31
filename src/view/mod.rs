@@ -4,10 +4,12 @@ mod bar;
 mod barmenu;
 mod calendar;
 mod carry;
+mod clips;
 pub mod crowd;
 mod day;
 mod dock;
 mod ending;
+mod glance;
 mod home;
 mod items;
 mod month;
@@ -20,6 +22,7 @@ mod settings;
 mod shapes;
 mod sheet;
 mod sky;
+mod stack;
 mod start;
 mod vitals;
 mod whole;
@@ -27,6 +30,7 @@ mod whole;
 use crate::base::colour::Colour;
 use crate::base::date::{DAYS, MONTHS};
 use crate::base::rect::{rect, Rect};
+use crate::base::tint::Dress;
 use crate::gfx::Align::{self, *};
 pub use music::Tune;
 pub use whole::PER_ROW;
@@ -108,13 +112,20 @@ mod i {
         SAVE 0xE74E
         LOAD 0xE8E5
         PIN 0xE718
+        CLIPBOARD 0xE77F
         UNPIN 0xE77A
         SHIELD 0xEA18
         CALENDAR 0xE787
+        CLOCK 0xE917
+        TRASH 0xE74D
+        COPY 0xE8C8
+        OPEN 0xE8A7
+        TILES 0xE8A9
         LIST 0xE9D5
         TIMER 0xE916
         FLAG 0xE7C1
         REFRESH 0xE72C
+        UNDO 0xE7A7
         MINUS 0xE738
         SIGN_OUT 0xF3B1
         HIBERNATE 0xE823
@@ -148,10 +159,14 @@ impl Shell {
         self.tracks.clear();
         self.g.begin(self.quiet);
         self.veil = (1.0, 0.0);
-        self.fit = ((0.0, 0.0), 1.0);
+        (self.fit, self.drift) = (((0.0, 0.0), 1.0), (0.0, 0.0));
         // Around the opening there is one line, and the frame is all beyond it; what floats follows, each a line of its own.
         let (mut edge, mut dock) = (vec![], 0..0);
-        for l in outline(&self.shape()) {
+        let mut lines = outline(&self.shape());
+        // The capsules of the fan are of the same stuff, and lie on it as whatever floats.
+        let after = lines.len().min(1);
+        lines.splice(after..after, self.fan_loops().into_iter().chain(self.glance_loops()));
+        for l in lines {
             let mut bends = soften(&l.corners);
             if let (false, Some(first)) = (edge.is_empty(), bends.first_mut()) {
                 first.new = true;
@@ -176,6 +191,8 @@ impl Shell {
             self.g.shape(ring, self.theme.dim.faint(0.55), Some(1.2));
         }
         self.draw_overview();
+        // Before what is in the bar, which it must not cover.
+        self.draw_corner();
         // What stands in the bar comes in with it, out of its side.
         let flow = smooth(self.bar_in.x) * smooth(self.rise.x);
         self.veil.0 = smooth(flow * 2.5 - 1.5);
@@ -183,6 +200,7 @@ impl Shell {
         self.veil = (1.0, 0.0);
         self.draw_dock();
         self.draw_bud();
+        self.draw_fan();
         self.draw_home();
         self.draw_sheet();
         self.draw_session();
@@ -193,6 +211,7 @@ impl Shell {
         self.draw_start();
         self.draw_level();
         self.draw_bar_menu();
+        self.draw_glance();
         self.draw_carried();
         self.draw_tip();
         self.lend();
@@ -200,6 +219,21 @@ impl Shell {
         self.g.straight();
         self.g.alpha = 1.0;
         Ok(())
+    }
+
+    /// A soft swelling grows out of a corner of the screen while the pointer rests in it.
+    fn draw_corner(&mut self) {
+        let s = self.swelling.x;
+        if s <= 0.01 {
+            return;
+        }
+        let (w, h) = (self.g.w, self.g.h);
+        let (x, y) = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)][self.swelling_at.min(3)];
+        let round = |r: f32| rect(x - r, y - r, 2.0 * r, 2.0 * r);
+        let (body, accent) = (self.theme.body, self.theme.accent);
+        // Large enough to come out of the frame and not only to lie on it.
+        self.g.fill(round(46.0 * s), 46.0 * s, body);
+        self.g.fill(round(18.0 * s), 18.0 * s, accent.faint(s));
     }
 
     /// While music plays this is all that happens, for hours. The rest of the picture is right already.
@@ -258,7 +292,8 @@ impl Shell {
     }
 
     fn spot(&mut self, id: &Id, r: Rect) {
-        self.spots.push((id.clone(), r));
+        // What is on its way out of sight may have less than no height by a hair.
+        self.spots.push((id.clone(), Rect { w: r.w.max(0.0), h: r.h.max(0.0), ..r }));
     }
     /// How much a thing is pointed at and pressed.
     fn feel(&mut self, id: &Id) -> (f32, f32) {
@@ -267,22 +302,22 @@ impl Shell {
         let down = self.down.as_ref() == Some(id);
         (self.anim(id, 0, hot as u8 as f32, true), self.anim(id, 1, down as u8 as f32, true))
     }
-    /// The `n`th thing in a panel that is `p` open: they follow each other closely. The panel comes first and what is
-    /// in it second; on the way back what is in it goes first.
+    /// The `n`th thing in a panel that is `p` open: they follow each other closely. What is in it grows with the panel and is seen from the
+    /// beginning, so that nobody waits before an empty box; on the way back it is gone a little earlier.
     fn part(&mut self, p: f32, n: usize, from: (f32, f32)) {
-        let a = smooth((p - 0.5 - (n as f32 * 0.03).min(0.15)) / 0.33);
+        let a = smooth((p - 0.06 - (n as f32 * 0.015).min(0.075)) / 0.42);
         self.g.alpha = a * self.veil.0;
         self.place(from.0 * (1.0 - a) + self.veil.1, from.1 * (1.0 - a));
     }
     /// Draw from here on as large as the panel is by now, and this far away from its place.
     fn place(&mut self, x: f32, y: f32) {
-        let (c, k) = self.fit;
-        self.g.shifted(c, k, (x * k, y * k));
+        let ((c, k), d) = (self.fit, self.drift);
+        self.g.shifted(c, k, (x * k + d.0, y * k + d.1));
     }
     /// What is in a panel grows with it, out of the edge the panel hangs on. Otherwise the edge would cut through it on
-    /// the way.
+    /// the way. One that is wide from the beginning uncovers it as well, or it would be a stamp in the middle of an empty box.
     fn grown(&mut self, from: (f32, f32), now: f32, whole: f32, p: f32) {
-        self.fit = (from, if p >= 1.0 && now >= whole { 1.0 } else { (now / whole).min(p).clamp(0.2, 1.0) });
+        self.fit = (from, if p >= 1.0 && now >= whole { 1.0 } else { (now / whole).min(lerp(0.55, 1.0, p)).clamp(0.2, 1.0) });
     }
     /// The same for what lies over the bar itself, and so grows out of the edge of the screen: the song and the switcher. Beside an
     /// upright bar it grows out of the bar like everything else.
@@ -297,17 +332,39 @@ impl Shell {
         }
     }
     fn whole(&mut self) {
-        self.fit = ((0.0, 0.0), 1.0);
+        (self.fit, self.drift) = (((0.0, 0.0), 1.0), (0.0, 0.0));
         self.g.alpha = 1.0;
         self.g.straight();
     }
     pub fn name(&self, id: &str) -> String {
+        if let Some(name) = crate::shell::stack::title(id) {
+            return name;
+        }
         self.apps.name(id).map(str::to_owned).or_else(|| self.called.get(id).cloned()).unwrap_or_else(|| stem(id))
     }
+    /// The icon of an app, in the look that was chosen for them.
     fn picture(&mut self, id: &str, r: Rect) {
+        if crate::shell::stack::mine(id) {
+            return self.end_picture(id, r);
+        }
+        let dress = self.dress();
+        if !self.icons.get(id).and_then(Option::as_ref).is_some_and(|k| self.g.dressed(k, r, dress)) {
+            self.letter(id, r);
+        }
+    }
+    /// The picture of a file is what it is, not a sign for a program: it stays as it is in every look.
+    fn file_picture(&mut self, id: &str, r: Rect) {
         if let Some(b) = self.icons.get(id).and_then(Option::as_ref).and_then(|k| self.g.kept(k)) {
             return self.g.image(b, r);
         }
+        self.letter(id, r);
+    }
+    /// What the icons wear now, what they wore before, and how far the one has turned into the other.
+    fn dress(&self) -> (Dress, Dress, f32) {
+        (self.icon_dress.0, self.icon_dress.1, self.tint.x)
+    }
+    /// For a program whose picture is not there: the first letter of its name.
+    fn letter(&mut self, id: &str, r: Rect) {
         let t = self.theme;
         self.g.fill(r, r.w * 0.28, t.higher);
         let first = self.name(id).chars().next().unwrap_or(' ').to_uppercase().to_string();
@@ -401,13 +458,15 @@ impl Shell {
     /// more than the frame beyond the end.
     fn end_hanging(&self, into: f32) -> Rect {
         let (long, screen) = (self.quick_w.x, self.screen());
-        self.strip(self.bar_at.length(screen) - self.side.x - long, long + 34.0, self.bar() - into, self.quick_d.x + into)
+        let gone = self.gone_with(2);
+        self.strip(self.bar_at.length(screen) - self.side.x - long, long + 34.0, self.bar() - into, self.quick_d.x + into).moved(gone.0, gone.1)
     }
     /// What is in them grows out of that corner. `whole`: how wide it all is.
     fn grown_end(&mut self, whole: f32, p: f32) {
         let (bar, screen) = (self.bar_at, self.screen());
         let now = if bar.upright() { self.quick_d.x } else { self.quick_w.x };
         self.grown(bar.point(screen, bar.length(screen) - self.side.x, self.bar()), now, whole, p);
+        self.drift = self.gone_with(2);
     }
     /// Where what hangs on the bar grows from: the middle of its inner side.
     fn anchor(&self) -> (f32, f32) {

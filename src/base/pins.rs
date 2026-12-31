@@ -95,6 +95,7 @@ pub fn moved(pins: &[String], shown: &[String], moved: &str, to: usize) -> (Vec<
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     fn v(all: &[&str]) -> Vec<String> {

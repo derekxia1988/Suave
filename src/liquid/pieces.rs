@@ -105,6 +105,7 @@ pub fn line(s: &Shape, f: &Floater) -> Option<Loop> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::super::{outline, soften, Around};
     use super::*;
@@ -136,6 +137,29 @@ mod tests {
             assert_eq!(reach(&b), (10.0, len - 10.0, 10.0, 254.0), "{bar:?}");
             let curve = soften(&outline(&b.shape())[1].corners);
             assert!(curve.iter().all(|c| c.from.0.is_finite() && c.to.1.is_finite()), "{bar:?}");
+        }
+    }
+    #[test]
+    fn a_panel_on_the_last_island_leaves_it_as_long_as_it_is() {
+        for bar in Side::ALL {
+            let len = bar.length((1920.0, 1080.0));
+            let piece = |from, to| Piece { from, to, out: 10.0, deep: 44.0, round: 18.0, ..Default::default() };
+            let at = |long: f32, deep: f32| {
+                let a = Around { end: (long, deep), ..floating(bar) };
+                Around { apart: Apart { bar: Bar::Isles([piece(10.0, 80.0), piece(300.0, 400.0), piece(len - 490.0, len - 10.0)]), ..a.apart }, ..a }
+            };
+            let last = |a: &Around| outline(&a.shape()).into_iter().filter(|l| l.island).nth(2).expect("the last piece").corners;
+            let out = |a: &Around| last(a).iter().map(|c| bar.of((a.w, a.h), (c.x, c.y))).collect::<Vec<_>>();
+            // Its own inner corner stays where the bar ends, and what hangs there begins at its own.
+            let all = out(&at(300.0, 200.0));
+            assert!(all.iter().any(|c| (c.0 - (len - 490.0)).abs() < 0.1 && (c.1 - 54.0).abs() < 0.1), "{bar:?} {all:?}");
+            assert!(all.iter().any(|c| (c.0 - (len - 310.0)).abs() < 0.1 && (c.1 - 254.0).abs() < 0.1), "{bar:?} {all:?}");
+            // At every depth the step goes over into none, without a jump.
+            for deep in [5.0, 20.0, 60.0, 200.0] {
+                let all = out(&at(480.0 - 2.1, deep));
+                assert!(all.iter().all(|c| !(len - 486.0..len - 11.0).contains(&c.0)), "{bar:?} {deep} {all:?}");
+                assert!(soften(&last(&at(480.0 - 2.1, deep))).iter().all(|c| c.from.0.is_finite() && c.to.1.is_finite()));
+            }
         }
     }
     #[test]

@@ -236,6 +236,7 @@ pub fn away(side: f32, off: f32, half: f32, icon: f32) -> bool {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]

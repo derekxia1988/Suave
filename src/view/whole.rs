@@ -4,7 +4,7 @@ use crate::desk::peek::fit;
 use crate::motion::Spring;
 use crate::os::toast::Toast;
 use crate::shell::quick::*;
-use crate::whole::{NEWS, SWITCH_H};
+use crate::whole::{pile_h, piles, Pile, CARD, GAP, MOST_SPREAD, NEWS, PEEK, PILE_HEAD, SWITCH_H};
 
 /// One icon of the notification area in the bar, and in the panel behind the arrow.
 pub const TRAY: f32 = 28.0;
@@ -101,7 +101,7 @@ impl Shell {
     }
 
     /// A small cross that only shows when it is needed.
-    fn cross(&mut self, id: Id, c: (f32, f32), seen: f32) {
+    pub(super) fn cross(&mut self, id: Id, c: (f32, f32), seen: f32) {
         let t = self.theme;
         let (hot, _) = self.feel(&id);
         let a = self.g.alpha;
@@ -111,13 +111,17 @@ impl Shell {
         self.g.alpha = a;
         self.spot(&id, rect(c.0 - 15.0, c.1 - 15.0, 30.0, 30.0));
     }
-    fn toast(&mut self, n: &Toast, r: Rect, lines: u32) {
+    /// What is on a card. `hide`: how much the time makes way for the cross. `more`: how many lie under it, and how much that is said.
+    fn toast(&mut self, n: &Toast, r: Rect, lines: u32, hide: f32, more: (usize, f32)) {
         let t = self.theme;
         let pic = rect(r.x + 14.0, r.y + 16.0, 36.0, 36.0);
-        match self.whole.senders.get(&n.source) {
-            Some(b) => self.g.image(b, pic),
+        // What is our own to show, such as the colour that was picked, is no icon of an app.
+        let dress = if n.source.starts_with("suave:") { (Default::default(), Default::default(), 1.0) } else { self.dress() };
+        let faced = self.whole.senders.get(&n.source).is_some_and(|k| self.g.dressed(k, pic, dress));
+        match faced {
+            true => {}
             // Not everybody who has something to say has a face, and what is our own has a sign.
-            None if n.source.is_empty() || n.source.starts_with("suave:") => {
+            false if n.source.is_empty() || n.source.starts_with("suave:") => {
                 let sign = match n.source.as_str() {
                     crate::planner::RANG => i::TIMER,
                     crate::planner::LISTED => i::LIST,
@@ -130,19 +134,31 @@ impl Shell {
                 self.g.fill(pic, 11.0, t.raised);
                 self.g.icon(sign, pic.middle(), 16.0, t.dim);
             }
-            None => self.picture(&n.source, pic),
+            false => self.picture(&n.source, pic),
         }
         let (x, w) = (pic.right() + 14.0, r.right() - 16.0 - pic.right() - 14.0);
         let when = ago(self.now - n.at);
         let short = self.g.width(&when, 12.0, 500);
-        self.g.text(&n.app, rect(x, r.y + 11.0, w - short - 10.0, 16.0), 12.0, 500, t.dim, Left);
+        let a = self.g.alpha;
+        let chip = (more.0 > 0 && more.1 > 0.01).then(|| format!("{} more", more.0));
+        let chip_wide = chip.as_ref().map_or(0.0, |c| self.g.width(c, 11.5, 600).ceil() + 16.0);
+        let room = (w - short - 10.0 - if chip.is_some() { chip_wide + 8.0 } else { 0.0 }).max(1.0);
+        self.g.text(&n.app, rect(x, r.y + 11.0, room, 16.0), 12.0, 500, t.dim, Left);
+        if let Some(chip) = chip {
+            let at = rect(x + self.g.width(&n.app, 12.0, 500).min(room) + 8.0, r.y + 10.0, chip_wide, 18.0);
+            self.g.alpha = a * more.1;
+            self.g.fill(at, 9.0, t.higher);
+            self.g.text(&chip, at, 11.5, 600, t.text, Centre);
+        }
+        self.g.alpha = a * (1.0 - hide);
         self.g.text(&when, rect(x, r.y + 11.0, w, 16.0), 12.0, 500, t.dim, Right);
+        self.g.alpha = a;
         self.g.text(&n.title, rect(x, r.y + 28.0, w, 18.0), 14.0, 600, t.text, Left);
         // A reminder says when in one line, and has its button beside it.
-        let (w, lines) = if self.can_put_off(n) && lines > 1 { (w - 64.0, 1) } else { (w, lines) };
+        let (w, lines) = if self.can_put_off(n) && lines > 1 { (w - 72.0, 1) } else { (w, lines) };
         self.g.lines(&n.body, rect(x, r.y + 47.0, w, 17.0 * lines as f32 + 2.0), 13.0, 500, t.dim);
     }
-    /// "Later" on a reminder.
+    /// "Later" on a reminder. It ends where the time above it does.
     fn put_off(&mut self, r: Rect) {
         let t = self.theme;
         let (hot, down) = self.feel(&Id::Later);
@@ -150,35 +166,45 @@ impl Shell {
         self.g.text("Later", r, 12.5, 600, t.text, Centre);
         self.spot(&Id::Later, r);
     }
+    /// How far the card of `id` is pulled to the side, and how much is left to see of it there.
+    fn pulled(&self, id: &Id, wide: f32) -> (f32, f32) {
+        let x = self.whole.flick.as_ref().filter(|f| f.id == *id).map_or(0.0, |f| f.x.x);
+        (x, smooth(1.0 - x.abs() / (wide * 0.8)))
+    }
     /// The one that has just come. It hangs where the panel with all of them will be.
     pub(super) fn draw_news(&mut self) {
         let p = self.news_in.x;
         let Some(n) = self.whole.now.as_ref().map(|n| n.0.clone()).or_else(|| self.last_news.clone()).filter(|_| p > 0.01) else { return };
         self.g.clip(self.end_hanging(4.0), 34.0);
-        self.grown_end(NEWS.0, p);
+        let wide = self.hung(NEWS.0);
+        self.grown_end(wide, p);
         self.part(p, 0, (0.0, -6.0));
-        let b = self.end_box(NEWS.0, NEWS.1);
-        let r = rect(b.x + 6.0, b.y + self.pad(-4.0, 4.0), NEWS.0 - 12.0, NEWS.1);
-        self.toast(&n, r, 2);
-        let live = self.open.is_none() && self.whole.now.is_some();
+        let b = self.end_box(wide, NEWS.1);
+        let r = rect(b.x + 6.0, b.y + self.pad(-4.0, 4.0), wide - 12.0, NEWS.1);
+        let (by, seen) = self.pulled(&Id::News, r.w);
+        let r = r.moved(by, 0.0);
+        let shown = self.g.alpha;
+        self.g.alpha = shown * seen;
+        let live = self.news_in.goal > 0.0;
+        let (hot, _) = self.feel(&Id::News);
+        let (on_cross, _) = self.feel(&Id::Hush);
+        let hot = if live { hot.max(on_cross) } else { 0.0 };
+        self.toast(&n, r, 2, hot, (0, 0.0));
         if live {
             self.spot(&Id::News, b);
-        }
-        let (hot, _) = self.feel(&Id::News);
-        if live {
-            self.cross(Id::Hush, (r.right() - 14.0, r.y + 19.0), hot);
+            self.cross(Id::Hush, (r.right() - 18.0, r.y + 19.0), hot);
             if self.can_put_off(&n) {
-                self.put_off(rect(r.right() - 68.0, r.bottom() - 30.0, 60.0, 26.0));
+                self.put_off(rect(r.right() - 76.0, r.bottom() - 30.0, 60.0, 26.0));
             }
         }
+        self.g.alpha = shown;
         self.whole();
         self.g.unclip();
     }
     pub(super) fn leaf_news(&mut self, p: f32, x: f32, y: f32, w: f32) -> f32 {
         let t = self.theme;
         let mut y = self.head(p, "Notifications", x, y, w);
-        let all: Vec<Toast> = self.whole.news.iter().take(MOST_NEWS).cloned().collect();
-        if !all.is_empty() {
+        if !self.whole.news.is_empty() {
             let id = Id::Clear;
             let (hot, down) = self.feel(&id);
             let wide = self.g.width("Clear", 13.0, 600) + 28.0;
@@ -189,28 +215,145 @@ impl Shell {
         }
         // Where they come is also where they can be told to wait.
         self.part(p, 1, (0.0, -6.0));
-        self.g.fill(rect(x, y, w, SET), SET / 2.0, t.raised);
+        // Turned on, it says until when, and that can be chosen.
+        let quiet = self.prefs.quiet;
+        let high = SET * if quiet { 2.0 } else { 1.0 };
+        self.g.fill(rect(x, y, w, high), SET / 2.0, t.raised);
         self.g.icon(i::QUIET, (x + 24.0, y + SET / 2.0), 16.0, t.text);
-        self.switch_line(crate::settings::Opt::Quiet, "Do not disturb", self.prefs.quiet, x + 40.0, y, w - 48.0);
-        y += SET + 6.0;
+        self.switch_line(crate::settings::Opt::Quiet, "Do not disturb", quiet, x + 40.0, y, w - 48.0);
+        if quiet {
+            let until = self.prefs.quiet_until;
+            let words = if until == 0 { "How long".into() } else { format!("Until {}", crate::base::date::clock(until.rem_euclid(86_400), self.clock24)) };
+            self.g.text(&words, rect(x + 40.0, y + SET, 100.0, SET), 13.0, 500, t.dim, Left);
+            let way = crate::shell::daylight::quiet_way(until);
+            self.segment(crate::settings::Opt::QuietFor, x + w - 2.0, y + SET, &["No end", "1 hour", "Morning"], way);
+        }
+        y += high + 6.0;
+        let all = piles(&self.listed_news(), self.prefs.group_news);
         if all.is_empty() {
             let words = if self.whole.refused { "Windows does not let us see them" } else { "Nothing new" };
             self.g.icon(i::BELL, (x + w / 2.0, y + 28.0), 22.0, t.dim);
             self.g.text(words, rect(x, y + 48.0, w, 24.0), 14.0, 500, t.dim, Centre);
-            y += NOTE;
+            self.whole.list = Rect::default();
+            return y + NOTE;
         }
-        for (k, n) in all.iter().enumerate() {
+        let top = y;
+        for (k, pile) in all.iter().take(MOST_NEWS).enumerate() {
             self.part(p, 1 + k, (0.0, -6.0));
-            let r = rect(x, y, w, NOTE - 8.0);
-            let id = Id::Note(n.id);
-            let (hot, down) = self.feel(&id);
-            self.g.fill(r.inset(down * 1.5, down * 1.5), 22.0, t.raised.mix(t.higher, hot * 0.6));
-            self.toast(n, r, 1);
-            self.spot(&id, r);
-            self.cross(Id::NoteOff(n.id), (r.right() - 18.0, r.y + 19.0), hot);
-            y += NOTE;
+            let open = self.whole.spread.contains(&pile.key);
+            // They glide to their new places as others go or come, on the same spring as a stack spreads, so that none runs into it.
+            let id = Id::Stack(pile.key.clone());
+            if p < 0.99 {
+                self.anims.remove(&(id.clone(), 6));
+            }
+            let at = top + self.anim(&id, 6, (y - top) / 100.0, false) * 100.0;
+            self.pile(pile, rect(x, at, w, CARD), open);
+            y += pile_h(pile.notes.len(), open) + GAP;
         }
+        self.whole.list = rect(x, top, w, y - top);
         y
+    }
+    /// The notifications of one app: a card, or a stack of them with two edges to be seen, or all of them spread out below a line with
+    /// their name. `r`: where the first one stands.
+    fn pile(&mut self, pile: &Pile, r: Rect, open: bool) {
+        let t = self.theme;
+        let n = pile.notes.len().min(MOST_SPREAD);
+        if pile.notes.len() == 1 {
+            return self.card(&pile.notes[0], r);
+        }
+        let key = &pile.key;
+        let id = Id::Stack(key.clone());
+        let e = self.anim(&id, 5, open as u8 as f32, false);
+        let (by, seen) = self.pulled(&id, r.w);
+        let shown = self.g.alpha;
+        self.g.alpha = shown * seen;
+        let r = r.moved(by, 0.0);
+        if e > 0.01 {
+            let a = self.g.alpha;
+            self.g.alpha = a * smooth(e * 1.6 - 0.6);
+            let line = rect(r.x, r.y - 6.0 * (1.0 - e), r.w, PILE_HEAD - 4.0);
+            let close = (line.right() - 14.0, line.cy());
+            let less = rect(close.0 - 14.0 - 6.0 - 84.0, line.y + 1.0, 84.0, line.h - 2.0);
+            self.g.text(&pile.notes[0].app, rect(line.x + 8.0, line.y, (less.x - line.x - 16.0).max(1.0), line.h), 13.0, 600, t.dim, Left);
+            let less_id = Id::StackLess(key.clone());
+            let (hot, down) = self.feel(&less_id);
+            self.g.fill(less.inset(down, down), less.h / 2.0, t.raised.mix(t.higher, hot));
+            self.g.text("Show less", less, 12.0, 600, t.text, Centre);
+            let off = Id::StackOff(key.clone());
+            let (hot, down) = self.feel(&off);
+            self.g.fill(rect(close.0 - 13.0, close.1 - 13.0, 26.0, 26.0).inset(down, down), 13.0, t.raised.mix(t.higher, hot));
+            self.g.icon(i::CROSS, close, 9.0, t.text);
+            if open {
+                self.spot(&less_id, less);
+                self.spot(&off, rect(close.0 - 15.0, close.1 - 15.0, 30.0, 30.0));
+            }
+            self.g.alpha = a;
+        }
+        // The first one is on top; each of the others shows only what the one above it leaves.
+        let mut above: Option<f32> = None;
+        for (i, note) in pile.notes.iter().take(n).enumerate() {
+            let tucked = i.min(2) as f32;
+            let y = lerp(r.y + tucked * PEEK, r.y + PILE_HEAD + i as f32 * (CARD + GAP), e);
+            let inset = lerp(tucked * 12.0, 0.0, e);
+            let there = if i < 3 { 1.0 } else { smooth(e * 2.0 - 0.5) };
+            if there < 0.01 {
+                continue;
+            }
+            let card = rect(r.x + inset, y, r.w - 2.0 * inset, CARD);
+            let cut = above.filter(|a| *a > card.y);
+            if let Some(a) = cut {
+                self.g.clip(rect(card.x - 2.0, a, card.w + 4.0, (card.bottom() - a).max(0.0)), 0.0);
+            }
+            // A hair of the body between the two tells where one ends.
+            above = Some(card.bottom() + 2.0);
+            let a = self.g.alpha;
+            self.g.alpha = a * there;
+            if open || e > 0.99 {
+                self.card(note, card);
+            } else {
+                // Gathered up, the whole stack is one thing to point at.
+                let (hot, down) = if i == 0 { self.feel(&id) } else { (0.0, 0.0) };
+                let (on_cross, _) = self.feel(&Id::StackOff(key.clone()));
+                let hot = if i == 0 { hot.max(on_cross) } else { 0.0 };
+                // The first one under stands out a little more than the one below it, as layers do.
+                let under = if i == 1 { 1.0 - e } else { 0.0 };
+                let back = t.raised.mix(t.higher, (hot * 0.6 + under * 0.5).min(1.0));
+                self.g.fill(card.inset(down * 1.5, down * 1.5), 22.0, back);
+                let words = if i == 0 { 1.0 } else { smooth(e * 2.0 - 1.0) };
+                if words > 0.01 {
+                    let b = self.g.alpha;
+                    self.g.alpha = b * words;
+                    self.toast(note, card, 1, hot, (if i == 0 { pile.notes.len() - 1 } else { 0 }, 1.0 - e));
+                    self.g.alpha = b;
+                }
+                if i == 0 {
+                    self.spot(&id, rect(card.x, card.y, card.w, pile_h(pile.notes.len(), false)));
+                    self.cross(Id::StackOff(key.clone()), (card.right() - 18.0, card.y + 19.0), hot);
+                }
+            }
+            self.g.alpha = a;
+            if cut.is_some() {
+                self.g.unclip();
+            }
+        }
+        self.g.alpha = shown;
+    }
+    /// One notification of the list.
+    fn card(&mut self, n: &Toast, r: Rect) {
+        let t = self.theme;
+        let id = Id::Note(n.id);
+        let (by, seen) = self.pulled(&id, r.w);
+        let r = r.moved(by, 0.0);
+        let shown = self.g.alpha;
+        self.g.alpha = shown * seen;
+        let (hot, down) = self.feel(&id);
+        let (on_cross, _) = self.feel(&Id::NoteOff(n.id));
+        let hot = hot.max(on_cross);
+        self.g.fill(r.inset(down * 1.5, down * 1.5), 22.0, t.raised.mix(t.higher, hot * 0.6));
+        self.toast(n, r, 1, hot, (0, 0.0));
+        self.spot(&id, r);
+        self.cross(Id::NoteOff(n.id), (r.right() - 18.0, r.y + 19.0), hot);
+        self.g.alpha = shown;
     }
 
     pub(super) fn draw_switch(&mut self) {
@@ -256,7 +399,8 @@ impl Shell {
                 self.spot(&Id::Switch(k), r);
             }
         }
-        let title = all.get(at).map(|w| if self.discreet { self.name(&self.apps.owner(&w.app, &w.exe)) } else { w.title.clone() }).unwrap_or_default();
+        // A window without a name is called by its app.
+        let title = all.get(at).map(|w| if self.discreet || w.title.trim().is_empty() { self.name(&self.apps.owner(&w.app, &w.exe)) } else { w.title.clone() }).unwrap_or_default();
         self.g.text(&title, rect(b.cx() - wide / 2.0 + 24.0, b.y + 16.0 + cell, wide - 48.0, 28.0), 14.0, 600, t.text, Centre);
         let mut shots = vec![];
         if let Some((w, h)) = self.glimpse() {
@@ -305,6 +449,7 @@ fn column(side: Side, x: f32, wide: f32, y: f32) -> Rect {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]

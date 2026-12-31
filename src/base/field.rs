@@ -20,6 +20,43 @@ pub enum To {
 /// One less than the length it stays below.
 const MOST: usize = 999;
 
+/// The virtual keys of Windows that a field knows, by their numbers.
+pub mod code {
+    pub const BACK: u16 = 0x08;
+    pub const END: u16 = 0x23;
+    pub const HOME: u16 = 0x24;
+    pub const LEFT: u16 = 0x25;
+    pub const RIGHT: u16 = 0x27;
+    pub const INSERT: u16 = 0x2D;
+    pub const DELETE: u16 = 0x2E;
+    pub const A: u16 = 0x41;
+    pub const C: u16 = 0x43;
+    pub const V: u16 = 0x56;
+    pub const X: u16 = 0x58;
+}
+/// Where text that is copied goes, and where pasted text comes from.
+pub trait Clipboard {
+    fn read(&mut self) -> Option<String>;
+    /// False if it could not be put there.
+    fn write(&mut self, text: &str) -> bool;
+}
+/// What a field takes of what is pasted into it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Take {
+    All,
+    /// The first line, for a field that holds one thing.
+    Line,
+    /// Without the space around it, for an address or a name.
+    Trimmed,
+}
+/// What a key did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Did {
+    /// The text is as it was; the caret or the selection may not be.
+    Stayed,
+    Changed,
+}
+
 /// Marks, selectors and joiners that are drawn as part of what stands before them. Not every script there is: the ones
 /// whose ranges are short to write down, and all that emoji are built from.
 fn extends(c: char) -> bool {
@@ -115,6 +152,58 @@ fn step(c: &[char], i: usize, to: To) -> usize {
     }
 }
 impl Field {
+    /// The keys every text field has: move and select with the arrows, Home and End, by words with Ctrl and marking with Shift;
+    /// delete with Backspace and Delete; Ctrl+A, C, X and V, and the older Ctrl+Insert, Shift+Insert and Shift+Delete. None for
+    /// any other key, which is left to whoever asks.
+    pub fn key(&mut self, k: u16, ctrl: bool, shift: bool, take: Take, clipboard: &mut dyn Clipboard) -> Option<Did> {
+        use code::*;
+        let mut did = Did::Stayed;
+        let cut = ctrl && k == X || shift && !ctrl && k == DELETE;
+        if cut || ctrl && (k == C || k == INSERT) {
+            let (a, b) = self.range();
+            // What could not be kept stays where it is.
+            if a != b && clipboard.write(self.selected()) && cut {
+                self.delete(To::Left);
+                did = Did::Changed;
+            }
+        } else if ctrl && k == V || shift && !ctrl && k == INSERT {
+            if let Some(text) = clipboard.read() {
+                let text = match take {
+                    Take::All => text.as_str(),
+                    Take::Line => text.lines().next().unwrap_or_default(),
+                    Take::Trimmed => text.trim(),
+                };
+                let before = self.text.clone();
+                self.insert(text);
+                if before != self.text {
+                    did = Did::Changed;
+                }
+            }
+        } else if ctrl && k == A {
+            self.all();
+        } else {
+            match k {
+                LEFT => self.go(if ctrl { To::WordLeft } else { To::Left }, shift),
+                RIGHT => self.go(if ctrl { To::WordRight } else { To::Right }, shift),
+                HOME => self.go(To::Start, shift),
+                END => self.go(To::End, shift),
+                BACK | DELETE => {
+                    let before = self.text.len();
+                    self.delete(match (k, ctrl) {
+                        (BACK, false) => To::Left,
+                        (BACK, true) => To::WordLeft,
+                        (_, false) => To::Right,
+                        (_, true) => To::WordRight,
+                    });
+                    if before != self.text.len() {
+                        did = Did::Changed;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(did)
+    }
     /// With the caret at the end.
     pub fn new(text: &str) -> Field {
         let mut f = Field::default();
@@ -213,6 +302,7 @@ impl Field {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 
@@ -235,6 +325,108 @@ mod tests {
         assert_eq!(f.before(a).chars().count(), a);
     }
 
+    /// A clipboard of the test's own. `held` is what is on it; `shut`: another program has it just now.
+    #[derive(Default)]
+    struct Board {
+        held: Option<String>,
+        shut: bool,
+    }
+    impl Clipboard for Board {
+        fn read(&mut self) -> Option<String> {
+            self.held.clone().filter(|_| !self.shut)
+        }
+        fn write(&mut self, text: &str) -> bool {
+            if !self.shut {
+                self.held = Some(text.into());
+            }
+            !self.shut
+        }
+    }
+    /// "one two three" with the caret before "two" and, where `marked`, "two " selected.
+    fn field(marked: bool) -> Field {
+        let mut f = Field::new("one two three");
+        f.caret = if marked { 8 } else { 4 };
+        f.anchor = 4;
+        f
+    }
+    #[test]
+    fn every_key_of_a_text_field() {
+        use code::*;
+        use Did::{Changed, Stayed};
+        let (no, ctrl, shift, both) = ((false, false), (true, false), (false, true), (true, true));
+        // Key and Ctrl/Shift; from a selection or not; the text, caret and anchor after it; what is on the clipboard.
+        #[allow(clippy::type_complexity)]
+        let table: &[(&str, u16, (bool, bool), bool, &str, usize, usize, &str, Did)] = &[
+            ("left", LEFT, no, false, "one two three", 3, 3, "old", Stayed),
+            ("right", RIGHT, no, false, "one two three", 5, 5, "old", Stayed),
+            ("left of a selection", LEFT, no, true, "one two three", 4, 4, "old", Stayed),
+            ("right of a selection", RIGHT, no, true, "one two three", 8, 8, "old", Stayed),
+            ("word left", LEFT, ctrl, false, "one two three", 0, 0, "old", Stayed),
+            ("word right", RIGHT, ctrl, false, "one two three", 8, 8, "old", Stayed),
+            ("mark left", LEFT, shift, false, "one two three", 3, 4, "old", Stayed),
+            ("mark a word", RIGHT, both, false, "one two three", 8, 4, "old", Stayed),
+            ("home", HOME, no, false, "one two three", 0, 0, "old", Stayed),
+            ("end", END, no, false, "one two three", 13, 13, "old", Stayed),
+            ("mark to the start", HOME, shift, false, "one two three", 0, 4, "old", Stayed),
+            ("mark to the end", END, shift, false, "one two three", 13, 4, "old", Stayed),
+            ("backspace", BACK, no, false, "onetwo three", 3, 3, "old", Changed),
+            ("delete", DELETE, no, false, "one wo three", 4, 4, "old", Changed),
+            ("word back", BACK, ctrl, false, "two three", 0, 0, "old", Changed),
+            ("word ahead", DELETE, ctrl, false, "one three", 4, 4, "old", Changed),
+            ("backspace over a selection", BACK, no, true, "one three", 4, 4, "old", Changed),
+            ("all", A, ctrl, false, "one two three", 13, 0, "old", Stayed),
+            ("copy", C, ctrl, true, "one two three", 8, 4, "two ", Stayed),
+            ("copy the old way", INSERT, ctrl, true, "one two three", 8, 4, "two ", Stayed),
+            ("copy nothing", C, ctrl, false, "one two three", 4, 4, "old", Stayed),
+            ("cut", X, ctrl, true, "one three", 4, 4, "two ", Changed),
+            ("cut the old way", DELETE, shift, true, "one three", 4, 4, "two ", Changed),
+            ("cut nothing", X, ctrl, false, "one two three", 4, 4, "old", Stayed),
+            ("paste", V, ctrl, false, "one oldtwo three", 7, 7, "old", Changed),
+            ("paste over", V, ctrl, true, "one oldthree", 7, 7, "old", Changed),
+            ("paste the old way", INSERT, shift, false, "one oldtwo three", 7, 7, "old", Changed),
+        ];
+        for &(name, k, (ctrl, shift), marked, text, caret, anchor, held, did) in table {
+            let mut f = field(marked);
+            let mut board = Board { held: Some("old".into()), shut: false };
+            assert_eq!(f.key(k, ctrl, shift, Take::All, &mut board), Some(did), "{name}");
+            assert_eq!((f.text.as_str(), f.caret, f.anchor), (text, caret, anchor), "{name}");
+            assert_eq!(board.held.as_deref(), Some(held), "{name}");
+            sound(&f);
+        }
+        // Keys that are not of a field are left to others, and nothing happens.
+        for (k, ctrl, shift) in [(0x0D, false, false), (0x26, false, false), (A, false, false), (C, false, true), (X, false, false), (V, false, false), (INSERT, false, false)] {
+            let mut f = field(true);
+            assert_eq!(f.key(k, ctrl, shift, Take::All, &mut Board::default()), None, "{k:#x}");
+            assert_eq!(f, field(true));
+        }
+    }
+    #[test]
+    fn a_clipboard_that_cannot_be_had_loses_nothing() {
+        let mut shut = Board { held: Some("old".into()), shut: true };
+        for k in [code::X, code::C, code::V] {
+            let mut f = field(true);
+            assert_eq!(f.key(k, true, false, Take::All, &mut shut), Some(Did::Stayed));
+            assert_eq!(f, field(true), "{k:#x}");
+        }
+        // Nothing on it, or nothing that can be written: the selection is not wiped.
+        for held in [None, Some(""), Some("\u{1}")] {
+            let mut board = Board { held: held.map(str::to_owned), shut: false };
+            let mut f = field(true);
+            assert_eq!(f.key(code::V, true, false, Take::All, &mut board), Some(Did::Stayed));
+            assert_eq!(f, field(true), "{held:?}");
+        }
+        let mut f = Field::default();
+        assert_eq!(f.key(code::BACK, false, false, Take::All, &mut shut), Some(Did::Stayed));
+    }
+    #[test]
+    fn what_is_taken_of_what_is_pasted() {
+        for (take, text) in [(Take::All, "  a b  c "), (Take::Line, "  a b "), (Take::Trimmed, "a b  c")] {
+            let mut f = Field::default();
+            let mut board = Board { held: Some("  a b \r\nc ".into()), shut: false };
+            assert_eq!(f.key(code::V, true, false, take, &mut board), Some(Did::Changed));
+            assert_eq!(f.text, text, "{take:?}");
+        }
+    }
     #[test]
     fn typing_and_moving() {
         let mut f = Field::new("hello");

@@ -256,6 +256,7 @@ impl Spiral {
     }
     /// As this one is, but only with those that are there.
     #[cfg(test)]
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub fn only(&self, there: impl Fn(Id) -> bool) -> Spiral {
         let mut s = self.clone();
         self.ids().into_iter().filter(|i| !there(*i)).for_each(|i| s.close(i));
@@ -336,6 +337,7 @@ fn overlap(me: (i32, i32), it: (i32, i32), middle: i32) -> (bool, i32) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     const ROOM: Room = Room { at: Place { x: 10, y: 64, w: 1900, h: 940 }, gap: 10 };

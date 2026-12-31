@@ -25,7 +25,7 @@ impl Shell {
     pub(super) fn calendar_h(&self) -> f32 {
         let zone = if self.prefs.zone.is_empty() { FIELD_H + 4.0 + self.zone_answers().len().div_ceil(3) as f32 * CHIPS } else { SET };
         let field = if self.diary.feeds.len() < MOST_FEEDS { FIELD_H + 4.0 } else { 0.0 };
-        NAME + 5.0 * SET + NAME + 2.0 * CHIPS + 2.0 * SET + NAME + zone + NAME + self.diary.feeds.len() as f32 * FEED + field + BUTTON + SAID
+        NAME + 5.0 * SET + NAME + 2.0 * CHIPS + 2.0 * SET + NAME + zone + NAME + self.diary.feeds.len() as f32 * FEED + field + BUTTON + 8.0 + SAID
     }
     pub(super) fn set_calendar(&mut self, p: f32, x: f32, mut y: f32, w: f32) -> f32 {
         let q = self.prefs.clone();
@@ -38,7 +38,7 @@ impl Shell {
         y = self.switch_line(Opt::Around, "Days of the months beside", q.around, x, y, w);
 
         self.part(p, 2, FROM);
-        y = self.group("Reminders", "Do not disturb counts", x, y, w);
+        y = self.group("Reminders", "Quiet in Do not disturb", x, y, w);
         let lead: Vec<(Id, &str, bool)> = Reminding::WORDS.iter().enumerate().map(|(n, s)| (Id::Set(Opt::Reminders, n), *s, q.reminders.at() == n)).collect();
         y = self.chips(&lead, 4, x, y, w);
         y = self.switch_line(Opt::Chime, "With a sound", q.chime, x, y, w);
@@ -61,7 +61,7 @@ impl Shell {
         self.action(Id::FeedFile, rect(x, y, w, BUTTON), i::FOLDER, "Choose a file", 0.0);
         y += BUTTON;
         let words = self.diary.said.unwrap_or("An address is a secret. It stays in calendars.txt");
-        self.said(words, x, y, w)
+        self.said(words, x, y + 8.0, w)
     }
     fn zone_lines(&mut self, x: f32, y: f32, w: f32) -> f32 {
         let t = self.theme;

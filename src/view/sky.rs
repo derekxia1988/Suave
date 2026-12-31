@@ -96,7 +96,7 @@ impl Shell {
             Some(f) => y = self.told_weather(p, &f, x, y, w),
             None => {
                 let words = match (&place, self.weather.failed) {
-                    (None, _) => "Only two numbers of a town are sent, to open-meteo.com",
+                    (None, _) => "Only the town goes out, to open-meteo.com",
                     (_, Some(why)) => why,
                     _ => "Asking",
                 };
@@ -113,18 +113,32 @@ impl Shell {
         self.entry_field(Id::TownField, rect(x, y, w, FIELD), &field, typing, "Type a town, or two numbers as 38.7, -9.1");
         y += FIELD;
         let answers: Vec<String> = self.weather.answers().into_iter().map(|s| s.name).collect();
-        let wide = (w - 12.0) / 3.0;
+        let many = self.weather.abreast();
+        let wide = (w - 6.0 * (many - 1) as f32) / many as f32;
         for (n, name) in answers.iter().enumerate() {
-            let r = rect(x + (n % 3) as f32 * (wide + 6.0), y + (n / 3) as f32 * CHIPS + 6.0, wide, 38.0);
+            let r = rect(x + (n % many) as f32 * (wide + 6.0), y + (n / many) as f32 * CHIPS + 6.0, wide, 38.0);
             let id = Id::TownPick(n);
             let (hot, down) = self.feel(&id);
             // Enter takes the first.
-            let first = if n == 0 && typing { 1.0 } else { 0.0 };
+            let first = if n == 0 && typing && !self.weather.seeks_first() { 1.0 } else { 0.0 };
             self.g.fill(r.inset(down * 1.5, down * 1.5), 19.0, t.raised.mix(t.higher, hot).mix(t.held, first));
             self.g.text(name, r.inset(8.0, 0.0), 12.5, 600, t.text.mix(t.on_held, first), Centre);
             self.spot(&id, r);
         }
-        y += answers.len().div_ceil(3) as f32 * CHIPS;
+        y += answers.len().div_ceil(many) as f32 * CHIPS;
+        if let Some((words, live)) = self.weather.seek_line() {
+            let r = rect(x, y + 6.0, w, 38.0);
+            if live {
+                let (hot, down) = self.feel(&Id::TownSeek);
+                let first = if typing && self.weather.seeks_first() { 1.0 } else { 0.0 };
+                self.g.fill(r.inset(down * 1.5, down * 1.5), 19.0, t.raised.mix(t.higher, hot).mix(t.held, first));
+                self.g.text(&words, r.inset(14.0, 0.0), 13.0, 600, t.text.mix(t.on_held, first), Centre);
+                self.spot(&Id::TownSeek, r);
+            } else {
+                self.g.text(&words, r.inset(4.0, 0.0), 13.0, 500, t.dim, Left);
+            }
+            y += CHIPS;
+        }
         self.foot(p, 5, "Weather data by Open-Meteo.com", x, y, w)
     }
     fn told_weather(&mut self, p: f32, f: &Forecast, x: f32, mut y: f32, w: f32) -> f32 {
@@ -199,6 +213,7 @@ impl Shell {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]

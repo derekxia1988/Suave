@@ -1,12 +1,12 @@
 //! What happens when something is chosen in the settings: it counts at once. What there is to choose is in `prefs`, how it looks in
 //! `view/settings`.
-use crate::base::field::{Field, To};
+use crate::base::field::{Field, Take};
 use crate::os::clip;
 use crate::prefs::{
-    self, BarShape, Buttons, Clock, Corners, Dated, Dock, DockPlace, DockShape, DockSpot, Engine, FirstDay, Marks, Material, Mode, MonthSize, Music, MusicColour, MusicReach,
-    MusicSize, Place, Prefs, Reminding, Titles, OWN_LONGEST,
+    self, BarShape, Buttons, Clock, Corners, Dated, Dock, DockPlace, DockShape, DockSpot, Engine, FirstDay, IconLook, Marks, Material, Mode, MonthSize, Music, MusicColour,
+    MusicReach, MusicSize, Place, Prefs, Reminding, StackView, Titles, OWN_LONGEST,
 };
-use crate::shell::{Id, Page, Shell};
+use crate::shell::{daylight, Id, Page, Shell};
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
@@ -15,6 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 pub enum Opt {
     Material,
     Mode,
+    IconsLook,
     Vivid,
     Clear,
     LightTint,
@@ -39,6 +40,7 @@ pub enum Opt {
     Music,
     MusicColour,
     MusicReach,
+    MusicFrom,
     MusicSize,
     Lively,
     Dock,
@@ -53,6 +55,7 @@ pub enum Opt {
     Web,
     Engine,
     Banners,
+    Groups,
     Stays,
     Turn,
     Names,
@@ -69,6 +72,10 @@ pub enum Opt {
     DockSpace,
     DockLong,
     DockSpot,
+    /// The Downloads stack and the Recycle Bin at the end of the dock, and how the files of the first come out.
+    Downloads,
+    Bin,
+    Stack,
     DockBody,
     DockLine,
     FirstDay,
@@ -89,6 +96,7 @@ pub enum Opt {
     Language,
     Listening,
     Quiet,
+    QuietFor,
     SnapBar,
     Screens,
     Buttons,
@@ -99,6 +107,9 @@ pub enum Opt {
     TileLayout,
     TileGap,
     DockRoom,
+    /// What the corner does that is being set, and which one that is.
+    Hot(u8),
+    HotOf,
 }
 
 /// How Suave changes desktops, as it is offered.
@@ -201,7 +212,8 @@ pub fn chosen(p: &mut Prefs, o: Opt, n: usize) {
     match o {
         Opt::Material => p.material = Material::nth(n),
         Opt::AutoContrast => flip(&mut p.auto_contrast),
-        Opt::Mode => p.mode = Mode::nth(n),
+        Opt::Mode => (p.mode, p.held_since) = (Mode::nth(n), 0),
+        Opt::IconsLook => p.icons_look = IconLook::nth(n),
         Opt::Mark => flip(&mut p.mark),
         Opt::Desktops => flip(&mut p.desktops),
         Opt::Title => flip(&mut p.title),
@@ -221,7 +233,11 @@ pub fn chosen(p: &mut Prefs, o: Opt, n: usize) {
         Opt::Degrees => p.degrees = prefs::Degrees::nth(n + 1),
         Opt::Language => flip(&mut p.language),
         Opt::Listening => flip(&mut p.mic),
-        Opt::Quiet => flip(&mut p.quiet),
+        Opt::Quiet => {
+            flip(&mut p.quiet);
+            p.quiet_until = 0;
+        }
+        Opt::QuietFor => (p.quiet, p.quiet_until) = (true, daylight::quiet_until(n, crate::os::now())),
         Opt::Clock => p.clock = Clock::nth(n),
         Opt::Seconds => flip(&mut p.seconds),
         Opt::Dated => (p.dated, p.date) = (Dated::nth(n), true),
@@ -239,11 +255,14 @@ pub fn chosen(p: &mut Prefs, o: Opt, n: usize) {
         Opt::Web => flip(&mut p.web),
         Opt::Engine => p.engine = Engine::nth(n),
         Opt::Banners => flip(&mut p.banners),
+        Opt::Groups => flip(&mut p.group_news),
         Opt::Stays => p.stays = prefs::STAYS[n.min(prefs::STAYS.len() - 1)],
         Opt::Turn => (p.glide, p.at_once) = (n < 2, n == 1),
         Opt::Names => flip(&mut p.names),
+        Opt::Hot(k) => p.heat(k.into(), prefs::Hot::nth(n)),
         Opt::Daily => flip(&mut p.update_daily),
-        Opt::Evening => flip(&mut p.evening),
+        // Left to the hand, at two hours of the clock, or with the sun.
+        Opt::Evening => (p.evening, p.by_sun) = (n > 0, n >= 2),
         Opt::SnapBar => flip(&mut p.snap_bar),
         Opt::Screens => p.screens = prefs::Screens::nth(n),
         Opt::Tile => flip(&mut p.tile),
@@ -265,6 +284,9 @@ pub fn chosen(p: &mut Prefs, o: Opt, n: usize) {
         Opt::DockShape => p.dock_shape = DockShape::nth(n),
         Opt::DockLong => p.dock_long = n == 1,
         Opt::DockSpot => p.dock_spot = DockSpot::nth(n),
+        Opt::Downloads => flip(&mut p.downloads),
+        Opt::Bin => flip(&mut p.bin),
+        Opt::Stack => p.stack = StackView::nth(n),
         Opt::DockLine => flip(&mut p.dock_line),
         Opt::FirstDay => p.first_day = FirstDay::nth(n),
         Opt::MonthSize => p.month_size = MonthSize::nth(n),
@@ -282,6 +304,13 @@ pub fn answer(p: &Prefs, o: Opt) -> usize {
     match o {
         Opt::Material => p.material.at(),
         Opt::Mode => p.mode.at(),
+        Opt::QuietFor => daylight::quiet_way(p.quiet_until),
+        Opt::Evening => match (p.evening, p.by_sun) {
+            (false, _) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
+        },
+        Opt::IconsLook => p.icons_look.at(),
         Opt::Clock => p.clock.at(),
         Opt::Dated => p.dated.at(),
         Opt::Music => p.music.at(),
@@ -297,12 +326,14 @@ pub fn answer(p: &Prefs, o: Opt) -> usize {
         Opt::Turn => p.at_once as usize,
         Opt::Side => p.bar_side.at(),
         Opt::Screens => p.screens.at(),
+        Opt::Hot(k) => p.corners_hot().get(usize::from(k)).map_or(0, |h| h.at()),
         Opt::TileLayout => p.tile_layout.at(),
         Opt::DockSide => p.dock_side.at(),
         Opt::Shape => p.bar_shape.at(),
         Opt::DockShape => p.dock_shape.at(),
         Opt::DockLong => p.dock_long as usize,
         Opt::DockSpot => p.dock_spot.at(),
+        Opt::Stack => p.stack.at(),
         Opt::FirstDay => p.first_day.at(),
         Opt::MonthSize => p.month_size.at(),
         Opt::Reminders => p.reminders.at(),
@@ -329,6 +360,8 @@ pub struct Settings {
     pub saved: bool,
     /// What saving or loading came to.
     pub said: Option<&'static str>,
+    /// The corner of the screen whose doing is shown.
+    pub corner: u8,
 }
 
 impl Shell {
@@ -338,6 +371,7 @@ impl Shell {
             Mode::System => self.windows_dark,
             Mode::Dark => true,
             Mode::Light => false,
+            Mode::Auto => daylight::dark_at(&self.prefs, crate::os::now(), crate::os::ahead()),
         }
     }
     /// The colour of everything and how strong it is.
@@ -349,14 +383,20 @@ impl Shell {
     pub fn apply(&mut self, was: &Prefs) {
         self.prefs.kept();
         let p = self.prefs.clone();
-        if p.mode != was.mode {
+        // Another town has another evening, and another screen's head may have had the hand on its Dark tile.
+        let turned = p.mode == Mode::Auto && (p.held_since, &p.town) != (was.held_since, &was.town);
+        if p.mode != was.mode || turned {
             self.dark = self.wanted_dark();
+            if p.mode != was.mode {
+                self.items.windows_set = None;
+                self.windows_follow();
+            }
         }
-        if (p.hue, p.vivid, p.mode) != (was.hue, was.vivid, was.mode) {
+        if (p.hue, p.vivid, p.mode, p.icons_look) != (was.hue, was.vivid, was.mode, was.icons_look) || turned {
             match self.down {
                 Some(Id::Hue | Id::Slide(_)) => self.follow(leap(was, &p)),
                 // A hand on another screen pulls at it.
-                _ if self.echo && p.mode == was.mode && !leap(was, &p) => {
+                _ if self.echo && (p.mode, p.icons_look) == (was.mode, was.icons_look) && !turned && !leap(was, &p) => {
                     self.follow(false);
                     self.told_windows = Some(Instant::now() + Duration::from_millis(300));
                 }
@@ -368,9 +408,12 @@ impl Shell {
             self.look_soon(0);
         }
         if !p.banners {
-            self.whole.now = None;
+            (self.whole.now, self.whole.next) = (None, None);
         }
         self.items_chosen(was);
+        if (p.downloads, p.bin, p.stack) != (was.downloads, was.bin, was.stack) {
+            self.ends_chosen();
+        }
         if (p.material, p.auto_contrast, p.dock_body, p.dock_shape) != (was.material, was.auto_contrast, was.dock_body, was.dock_shape) {
             self.choose_glass();
         }
@@ -399,7 +442,11 @@ impl Shell {
             if !p.tile {
                 self.shifts.clear();
             }
-        } else if (p.tile_gap, p.tile_layout) != (was.tile_gap, was.tile_layout) {
+        } else if (p.tile_gap, p.tile_layout, p.pace) != (was.tile_gap, was.tile_layout, was.pace) {
+            // Each stage of the gliding tiles has the speed it was made with.
+            if p.pace != was.pace {
+                self.shifts.clear();
+            }
             self.tiles_now();
         }
         if (p.glide, p.tile) != (was.glide, was.tile) {
@@ -418,7 +465,7 @@ impl Shell {
         if p.update_daily != was.update_daily {
             self.newer_daily();
         }
-        if p.evening != was.evening {
+        if (p.evening, p.by_sun) != (was.evening, was.by_sun) || p.by_sun && p.town != was.town {
             self.night_look();
         }
         // A tour changes no registry.
@@ -437,6 +484,9 @@ impl Shell {
             self.plan();
             self.near_now(true);
         }
+        if p.music_from != was.music_from {
+            crate::ear::from(&p.music_from);
+        }
         if p.own != was.own && self.settings.address.text.trim() != p.own {
             self.settings.address = Field::new(&p.own);
             self.settings.typing = false;
@@ -446,7 +496,16 @@ impl Shell {
     }
     /// One of the answers was clicked.
     pub fn set(&mut self, o: Opt, n: usize) {
+        if o == Opt::HotOf {
+            // Nothing is changed, only shown.
+            self.settings.corner = n.min(prefs::CORNERS.len() - 1) as u8;
+            return self.touch();
+        }
         let was = self.prefs.clone();
+        if o == Opt::MusicFrom {
+            // The first says that it is to be found out.
+            self.prefs.music_from = n.checked_sub(1).and_then(|n| self.sound.out.devices.get(n)).map(|d| d.id.clone()).unwrap_or_default();
+        }
         chosen(&mut self.prefs, o, n);
         let homeless = o == Opt::Weather && self.prefs.weather && self.prefs.town.is_empty();
         self.settings.typing = false;
@@ -544,35 +603,17 @@ impl Shell {
         }
     }
     pub fn address_key(&mut self, k: VIRTUAL_KEY, ctrl: bool, shift: bool) {
-        let q = &mut self.settings.address;
-        match k {
-            VK_RETURN => self.settings.typing = false,
-            VK_LEFT => q.go(if ctrl { To::WordLeft } else { To::Left }, shift),
-            VK_RIGHT => q.go(if ctrl { To::WordRight } else { To::Right }, shift),
-            VK_HOME => q.go(To::Start, shift),
-            VK_END => q.go(To::End, shift),
-            VK_BACK | VK_DELETE => q.delete(match (k, ctrl) {
-                (VK_BACK, false) => To::Left,
-                (VK_BACK, true) => To::WordLeft,
-                (_, false) => To::Right,
-                (_, true) => To::WordRight,
-            }),
-            VK_A if ctrl => q.all(),
-            VK_V if ctrl => {
-                if let Some(t) = clip::read() {
-                    q.insert(t.trim());
-                }
-            }
-            VK_C if ctrl && !q.selected().is_empty() => {
-                clip::write(q.selected());
-            }
-            _ => {}
+        if k == VK_RETURN {
+            self.settings.typing = false;
+        } else {
+            self.settings.address.key(k.0, ctrl, shift, Take::Trimmed, &mut clip::Shared);
         }
         self.address_changed();
     }
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     const SLIDERS: [Opt; 18] = [
@@ -642,8 +683,10 @@ mod tests {
     fn what_is_chosen_is_what_is_shown() {
         for (o, answers) in [
             (Opt::Material, Material::ALL.len()),
-            (Opt::Mode, 3),
+            (Opt::Mode, 4),
             (Opt::Clock, 3),
+            (Opt::QuietFor, 3),
+            (Opt::Evening, 3),
             (Opt::Dated, 6),
             (Opt::Music, 3),
             (Opt::Dock, 3),
@@ -660,9 +703,12 @@ mod tests {
             (Opt::DockShape, 4),
             (Opt::DockLong, 2),
             (Opt::DockSpot, 3),
+            (Opt::Stack, 2),
             (Opt::FirstDay, 4),
             (Opt::MonthSize, 2),
             (Opt::Reminders, 7),
+            (Opt::Hot(0), 7),
+            (Opt::Hot(3), 7),
         ] {
             for n in 0..answers {
                 let mut p = Prefs::default();
@@ -686,7 +732,6 @@ mod tests {
             Opt::Banners,
             Opt::Names,
             Opt::Daily,
-            Opt::Evening,
             Opt::AutoContrast,
             Opt::DockLine,
             Opt::WeekNumbers,
@@ -707,6 +752,8 @@ mod tests {
             Opt::Tile,
             Opt::WindowLine,
             Opt::DockRoom,
+            Opt::Downloads,
+            Opt::Bin,
         ] {
             let mut p = Prefs::default();
             chosen(&mut p, o, 0);

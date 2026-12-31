@@ -855,6 +855,7 @@ pub fn turned(s: &Strip, lie: &Lie) -> ((f32, f32), usize, usize, Vec<u32>) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     const RED: Colour = Colour { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };

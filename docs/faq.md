@@ -71,7 +71,7 @@ Click **×** at the end of the bar. Suave closes on every screen and gives Windo
 An installed copy starts again at the next sign-in. To stop that too, [remove it](install.md#remove).
 
 **Why Rust?**
-What it gives is one native program of less than 3 MB that needs no runtime installed beside it.
+What it gives is one native program of little more than 3 MB that needs no runtime installed beside it.
 
 **Where do I ask something else?**
 See [SUPPORT.md](../SUPPORT.md): [discussions](https://github.com/VoxDroid/Suave/discussions) for questions and ideas,

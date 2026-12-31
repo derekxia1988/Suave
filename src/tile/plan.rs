@@ -376,7 +376,8 @@ impl Plan {
     }
     /// As this one stands, but of the size that those that are there have now.
     pub fn sized(mut self, now: &Plan) -> Plan {
-        self.main = now.main;
+        // One that is empty says nothing about it: everybody was away.
+        self.main = now.main.or(self.main);
         self.full.retain(|i| now.filled(*i) || !now.has(*i));
         self.full.extend(now.full.iter().filter(|i| !self.full.contains(i)).copied().collect::<Vec<_>>());
         for r in &mut self.row {
@@ -546,6 +547,7 @@ fn within(need: (i32, i32), room: Room) -> bool {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     const ROOM: Room = Room { at: Place { x: 10, y: 64, w: 1900, h: 940 }, gap: 10 };
@@ -768,6 +770,8 @@ mod tests {
         p.grow(1, Way::Right, 200, ROOM, &small);
         let wide = of(&p, 1, ROOM).w;
         assert!(was.only(|i| i != 3).alike(&p));
+        // Where everybody was away, nothing is known that would be newer.
+        assert_eq!(was.clone().sized(&Plan::new(p.kind())).main, was.main);
         let back = was.sized(&p);
         assert_eq!((back.ids(), of(&back, 1, ROOM).w), (vec![1, 2, 3], wide));
     }

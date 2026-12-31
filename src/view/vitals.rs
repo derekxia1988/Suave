@@ -37,8 +37,10 @@ impl Shell {
         let mut y = self.head(p, "Resources", x, y, w);
         self.part(p, 1, FROM);
 
+        // Before the first look there is nothing to say, and a nought would say something.
+        let waiting = v.memory.total == 0;
         let r = rect(x, y, w, TALL);
-        self.vital(r, i::CHIP, "Processor", &percent(v.busy), &[(Of::Busy, 1.0, t.accent)], 52.0);
+        self.vital(r, i::CHIP, "Processor", &if waiting { String::new() } else { percent(v.busy) }, &[(Of::Busy, 1.0, t.accent)], 52.0);
         let mut said = vec![];
         if v.mhz > 0 {
             said.push(hertz(v.mhz));
@@ -54,17 +56,15 @@ impl Shell {
         y += TALL + GAP;
 
         self.part(p, 2, FROM);
-        let mut boxes =
-            vec![(i::MEMORY, "Memory".to_owned(), percent(v.memory.full()), format!("{} of {}", bytes(v.memory.used as f64), bytes(v.memory.total as f64)), Of::Memory)];
+        let full = if waiting { String::new() } else { percent(v.memory.full()) };
+        let mut boxes = vec![(i::MEMORY, "Memory".to_owned(), full, format!("{} of {}", bytes(v.memory.used as f64), bytes(v.memory.total as f64)), Of::Memory)];
         let many = v.cards.len() > 1;
         for (k, c) in v.cards.iter().enumerate() {
             let name = if many { format!("Graphics {}", k + 1) } else { "Graphics".into() };
             boxes.push((i::SCREEN, name, percent(c.busy), format!("{} of {}", bytes(c.used as f64), bytes(c.total as f64)), Of::Card(c.id)));
         }
         for d in &v.drives {
-            let moved = d.read + d.write;
-            let note = if moved >= 1024.0 { speed(moved) } else { format!("{} free", bytes(d.free as f64)) };
-            boxes.push((i::DISK, format!("Drive {}", d.letter), percent(d.busy), note, Of::Drive(d.letter)));
+            boxes.push((i::DISK, format!("Drive {}", d.letter), percent(d.busy), format!("{} free", bytes(d.free as f64)), Of::Drive(d.letter)));
         }
         let half = (w - GAP) / 2.0;
         let n = boxes.len();
@@ -73,7 +73,15 @@ impl Shell {
             let wide = if k + 1 == n && k % 2 == 0 { w } else { half };
             let r = rect(x + (k % 2) as f32 * (half + GAP), y + (k / 2) as f32 * (CARD + GAP), wide, CARD);
             self.vital(r, glyph, &name, &value, &[(of, 1.0, t.accent)], FLOOR);
-            self.g.text(&note, rect(r.x + 16.0, r.bottom() - 23.0, r.w - 32.0, 16.0), 12.0, 500, t.dim, Left);
+            let foot = rect(r.x + 16.0, r.bottom() - 23.0, r.w - 32.0, 16.0);
+            if waiting {
+                continue;
+            }
+            self.g.text(&note, foot, 12.0, 500, t.dim, Left);
+            // What a drive moves stands beside what is free on it, once it is worth saying.
+            if let Some(moved) = v.drives.iter().find(|d| of == Of::Drive(d.letter)).map(|d| d.read + d.write).filter(|m| worth_saying(*m)) {
+                self.g.text(&speed(moved), foot, 12.0, 600, t.text, Right);
+            }
         }
         y += n.div_ceil(2) as f32 * (CARD + GAP);
 
@@ -84,8 +92,10 @@ impl Shell {
         let mut right = r.right() - 16.0;
         for (glyph, n, ink) in [(i::ARROW_UP, v.up, t.dim), (i::ARROW_DOWN, v.down, t.accent)] {
             // The room of the longest, so that nothing moves when the figures change.
-            self.g.text(&speed(n), rect(right - 74.0, r.y + 12.0, 78.0, 20.0), 13.0, 600, t.text, Left);
-            self.g.icon(glyph, (right - 84.0, r.y + 22.0), 11.0, ink);
+            if !waiting {
+                self.g.text(&speed(n), rect(right - 74.0, r.y + 12.0, 78.0, 20.0), 13.0, 600, t.text, Left);
+                self.g.icon(glyph, (right - 84.0, r.y + 22.0), 11.0, ink);
+            }
             right -= 106.0;
         }
         y += CARD;
@@ -156,11 +166,16 @@ fn columns(all: &[f32], most: usize) -> Vec<f32> {
     let each = all.len().div_ceil(most).max(1);
     all.chunks(each).map(|c| c.iter().sum::<f32>() / c.len() as f32).collect()
 }
+/// A megabyte a second: below that the free room of a drive is all there is to say, and the figure would only flicker.
+fn worth_saying(moved: f64) -> bool {
+    moved >= 1024.0 * 1024.0
+}
 fn percent(v: f32) -> String {
     format!("{} %", (v.clamp(0.0, 1.0) * 100.0).round())
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]
@@ -183,6 +198,10 @@ mod tests {
         assert_eq!(columns(&[], 96), [0.0f32; 0]);
         assert_eq!(columns(&[0.0, 1.0, 0.5, 0.5, 0.25], 3), [0.5, 0.5, 0.25]);
         assert!((97..600).all(|n| columns(&vec![0.5; n], 96).len() <= 96));
+    }
+    #[test]
+    fn a_drive_says_its_speed_only_from_a_megabyte_a_second() {
+        assert!(!worth_saying(0.0) && !worth_saying(900.0 * 1024.0) && worth_saying(4.0 * 1024.0 * 1024.0));
     }
     #[test]
     fn a_share_is_said_in_percent() {

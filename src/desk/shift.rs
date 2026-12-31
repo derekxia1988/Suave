@@ -42,6 +42,10 @@ pub struct Shift {
     below: isize,
     /// When it was seen last who belongs on it.
     looked: Instant,
+    /// Windows that are not there yet, and from where each is to come once it is.
+    expected: Vec<(isize, RECT)>,
+    /// It does not go, however still everything is, for whoever has asked has more to do below it.
+    pub held: bool,
     /// Last, so that the pictures are gone before the window is.
     kit: Kit,
 }
@@ -74,9 +78,14 @@ fn beads(h: HWND) -> bool {
     let n = unsafe { GetClassNameW(h, &mut b) }.max(0) as usize;
     String::from_utf16_lossy(&b[..n]) == "Suave.Beads" && unsafe { IsWindowVisible(h) }.as_bool()
 }
+/// Beads that are seen, with where they are.
+pub(super) fn beads_at(h: HWND) -> Option<(isize, RECT)> {
+    let seen = beads(h) && attribute::<u32>(h, DWMWA_CLOAKED).unwrap_or(0) == 0;
+    seen.then(|| (id(h), outer(id(h))))
+}
 impl Kit {
     /// A live picture of a window as it is, on another.
-    fn pin(&self, h: isize, on: &IDCompositionVisual2) -> Result<(IDCompositionVisual2, Live)> {
+    pub(super) fn pin(&self, h: isize, on: &IDCompositionVisual2) -> Result<(IDCompositionVisual2, Live)> {
         let all = outer(h);
         unsafe {
             let (mut v, mut thumb) = (std::ptr::null_mut(), 0isize);
@@ -107,11 +116,25 @@ impl Shift {
             back: None,
             below: 0,
             looked: Instant::now(),
+            expected: vec![],
+            held: false,
             kit: Kit::new(area, scale, gpu, true)?,
         })
     }
     pub fn up(&self) -> bool {
         self.up
+    }
+    /// Has everything come to stand?
+    pub fn rested(&self) -> bool {
+        !self.cards.iter().any(|c| c.at.iter().any(Spring::moving))
+    }
+    /// This window will be there in a moment. It is to be seen to come from `from`, and never anywhere else before.
+    pub fn expect(&mut self, h: isize, from: RECT) {
+        self.expected.push((h, from));
+    }
+    /// Are all that were expected there?
+    pub fn all_come(&self) -> bool {
+        self.expected.is_empty()
     }
     /// Show everything as it is, and begin to move these. Only when this has come back, and one more picture has been shown, may the windows
     /// themselves be moved. `below`: the window that stays in front of it, 0 for none. False if there is no stage to be had.
@@ -199,7 +222,15 @@ impl Shift {
                 Some(n) => Some(old.swap_remove(n)),
                 None => self.shown(h).and_then(|(at, round)| self.card(id(h), at, round, id(h) == front).ok()),
             };
-            if let Some(c) = card {
+            if let Some(mut c) = card {
+                if let Some(n) = self.expected.iter().position(|e| e.0 == c.h) {
+                    let from = parts(&self.expected.remove(n).1, &self.area);
+                    for (s, from) in c.at.iter_mut().zip(from) {
+                        let to = s.goal;
+                        s.set(from);
+                        s.go(to);
+                    }
+                }
                 unsafe { self.kit.root.AddVisual(&c.root, false, None)? };
                 self.cards.push(c);
             }
@@ -291,7 +322,7 @@ impl Shift {
         }
         if moving {
             self.rests = None;
-        } else {
+        } else if !self.held {
             let since = self.rests.get_or_insert_with(Instant::now).elapsed();
             // Not before the windows are where their pictures are.
             let there = |c: &Card| c.leaves || frame(c.h).is_none_or(|r| parts(&r, &self.area).iter().zip(&c.at).all(|(a, b)| (a - b.goal).abs() < 2.0));
@@ -352,6 +383,8 @@ impl Shift {
             let _ = ShowWindow(self.kit.win, SW_HIDE);
             let _ = self.kit.root.RemoveAllVisuals();
             self.cards.clear();
+            self.expected.clear();
+            self.held = false;
             self.paper.clear();
             self.back = None;
             let _ = self.kit.dev.Commit();
@@ -370,6 +403,7 @@ fn parts(r: &RECT, area: &RECT) -> [f32; 4] {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::desk::over::tests::{pump, unseen};
@@ -464,6 +498,21 @@ mod tests {
         // Another order for one that has come in between: the first goes on from where it is seen.
         assert!(stage.go(&[Move { h: id(two), to: r(40, 40, 340, 340), from: None, leaves: false }], 0, Some(&behind)));
         assert!((x(&stage).unwrap() - half).abs() < 1.0);
+        // Held it stays, however still; and one that is expected comes from where it was said.
+        stage.held = true;
+        let late = window(w!("SuaveShiftTest"), WS_OVERLAPPEDWINDOW, 300, 200, 300, 200);
+        let _ = unsafe { ShowWindow(late, SW_HIDE) };
+        stage.expect(id(late), r(1000, 200, 1300, 400));
+        assert!(!stage.all_come());
+        (0..100).for_each(|_| assert!(stage.step(0.05)));
+        assert!(stage.rested());
+        let _ = unsafe { ShowWindow(late, SW_SHOWNOACTIVATE) };
+        pump(80);
+        assert!(stage.step(0.0) && stage.all_come() && !stage.rested());
+        let come = stage.cards.iter().find(|c| c.h == id(late)).unwrap();
+        assert_eq!((come.at[0].x, come.at[0].goal), (1000.0, parts(&at(late), &stage.area)[0]));
+        stage.held = false;
+        let _ = unsafe { DestroyWindow(late) };
         // One that goes down leaves alone.
         let _ = unsafe { ShowWindow(one, SW_MINIMIZE) };
         pump(100);

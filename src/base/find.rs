@@ -43,6 +43,16 @@ pub fn score(query: &str, name: &str) -> Option<i32> {
     Some(tier * 100 + 99 - l.n.min(99) as i32)
 }
 
+/// Does the name begin with what was typed, or do words of it? Then it is what was meant, before anything that the same words
+/// ask of Suave: an app called "Lock" or "Event Viewer" stays the first answer.
+pub fn fits(query: &str, name: &str) -> bool {
+    score(query, name).is_some_and(|s| s >= WORDS * 100)
+}
+/// A name as it is put in order: small letters without accents, so that an "É" stands by the "E".
+pub fn folded(name: &str) -> String {
+    name.chars().map(fold).collect()
+}
+
 const WORDS: i32 = 7;
 const INITIALS: i32 = 6;
 const INSIDE: i32 = 5;
@@ -405,6 +415,7 @@ pub fn encode(s: &str) -> String {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 
@@ -546,6 +557,20 @@ mod tests {
                 assert!(score(&name[..i], name).is_some_and(|s| s >= 800), "{:?} in {name}", &name[..i]);
             }
         }
+    }
+    #[test]
+    fn a_name_that_fits_and_the_order_of_names() {
+        for (q, name) in
+            [("lock", "Lock"), ("event viewer", "Event Viewer"), ("event v", "Event Viewer"), ("dark", "Darktable"), ("viewer", "Event Viewer"), ("to do", "Microsoft To Do")]
+        {
+            assert!(fits(q, name), "{q} {name}");
+        }
+        for (q, name) in [("lock", "Clock"), ("event dentist", "Event Viewer"), ("restart", "Paint"), ("vsc", "Visual Studio Code"), ("", "Lock")] {
+            assert!(!fits(q, name), "{q} {name}");
+        }
+        let mut names = ["Zed", "\u{c9}diteur", "Excel", "\u{fc}ber", "Ubuntu"];
+        names.sort_by_key(|n| folded(n));
+        assert_eq!(names, ["\u{c9}diteur", "Excel", "\u{fc}ber", "Ubuntu", "Zed"]);
     }
     #[test]
     fn addresses() {

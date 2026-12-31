@@ -104,6 +104,7 @@ impl Side {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     const SCREEN: Screen = (1920.0, 1080.0);

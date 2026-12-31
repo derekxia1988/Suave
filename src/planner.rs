@@ -2,9 +2,9 @@
 //! they are is in `base`, how they look in `view/planner`. Nothing here runs on its own: the program is woken when what is shown
 //! changes, and when a timer ends.
 use crate::base::clockwork::{spoken, tenths, written, Stopwatch, Timer, LONGEST};
-use crate::base::field::{Field, To};
+use crate::base::field::{Field, Take};
 use crate::base::rect::Rect;
-use crate::base::todo::List;
+use crate::base::todo::{List, Task};
 use crate::motion::Spring;
 use crate::os::clip;
 use crate::os::toast::Toast;
@@ -99,6 +99,8 @@ pub struct Planner {
     pub grab: Option<Grab>,
     /// The line ticked last, which passes over the others on its way.
     pub ticked: Option<u32>,
+    /// What was taken out last, with where it was: it can be brought back while the panel is open.
+    pub removed: Vec<(usize, Task)>,
     pub timer: Option<Timer>,
     pub watch: Stopwatch,
     /// The stopwatch is up on the third page, not the timer.
@@ -107,6 +109,8 @@ pub struct Planner {
     pub set: u32,
     /// Minutes being typed.
     typed: String,
+    /// The length before the first of them, in seconds: what is left when the last is taken back.
+    untyped: u32,
     /// How often the end has rung, and when it rings next.
     pub rung: u8,
     ring_at: Option<Instant>,
@@ -149,11 +153,13 @@ impl Default for Planner {
             scroll: Spring::px(0.0, 24.0),
             grab: None,
             ticked: None,
+            removed: vec![],
             timer: None,
             watch: Stopwatch::default(),
             stop: false,
             set: 600,
             typed: String::new(),
+            untyped: 0,
             rung: 0,
             ring_at: None,
             drawn: (None, String::new()),
@@ -466,6 +472,7 @@ impl Shell {
         self.planner.field = Field::default();
         self.planner.typed.clear();
         self.planner.grab = None;
+        self.planner.removed.clear();
         self.planner.turn.set(1.0);
         let done = self.planner.timer.is_some_and(|t| t.done(Instant::now()));
         if open {
@@ -663,12 +670,18 @@ impl Shell {
                 }
             }
             Id::TaskOff(k) => {
-                if self.planner.list.remove(*k) {
+                let taken = self.planner.list.take(|t| t.key == *k);
+                if !taken.is_empty() {
+                    self.planner.removed = taken;
                     self.list_changed();
                 }
             }
             Id::ClearDone => {
-                self.planner.list.clear_done();
+                self.planner.removed = self.planner.list.take(|t| t.done);
+                self.list_changed();
+            }
+            Id::BringTask => {
+                self.planner.list.put_back(std::mem::take(&mut self.planner.removed));
                 self.list_changed();
             }
             Id::NewTask => {
@@ -761,6 +774,9 @@ impl Shell {
             self.planner.field.insert(&c.to_string());
             self.touch();
         } else if self.planner.page == TIMER && c.is_ascii_digit() && !self.planner.stop && self.planner.timer.is_none() && self.planner.typed.len() < 3 {
+            if self.planner.typed.is_empty() {
+                self.planner.untyped = self.planner.set;
+            }
             self.planner.typed.push(c);
             let m: u32 = self.planner.typed.parse().unwrap_or(0);
             if m == 0 {
@@ -778,31 +794,11 @@ impl Shell {
         match self.planner.page {
             MONTH => self.diary_key(k, ctrl, shift),
             TODO => {
-                let q = &mut self.planner.field;
                 match k {
                     VK_RETURN => return self.planner_act(&Id::NewTask),
-                    VK_LEFT => q.go(if ctrl { To::WordLeft } else { To::Left }, shift),
-                    VK_RIGHT => q.go(if ctrl { To::WordRight } else { To::Right }, shift),
-                    VK_HOME => q.go(To::Start, shift),
-                    VK_END => q.go(To::End, shift),
-                    VK_BACK | VK_DELETE => q.delete(match (k, ctrl) {
-                        (VK_BACK, false) => To::Left,
-                        (VK_BACK, true) => To::WordLeft,
-                        (_, false) => To::Right,
-                        (_, true) => To::WordRight,
-                    }),
-                    VK_A if ctrl => q.all(),
-                    VK_V if ctrl => {
-                        if let Some(t) = clip::read() {
-                            q.insert(t.lines().next().unwrap_or_default());
-                        }
-                    }
-                    VK_C if ctrl && !q.selected().is_empty() => {
-                        clip::write(q.selected());
-                    }
                     VK_UP => return self.planner_wheel(0.5, 0),
                     VK_DOWN => return self.planner_wheel(-0.5, 0),
-                    _ => {}
+                    _ => _ = self.planner.field.key(k.0, ctrl, shift, Take::Line, &mut clip::Shared),
                 }
                 self.touch();
             }
@@ -814,7 +810,7 @@ impl Shell {
                 VK_RIGHT => self.planner_act(&Id::Counting(true)),
                 VK_BACK => {
                     if self.planner.typed.pop().is_some() {
-                        self.planner.set = self.planner.typed.parse::<u32>().unwrap_or(1).max(1) * 60;
+                        self.planner.set = self.planner.typed.parse::<u32>().map_or(self.planner.untyped, |m| m.max(1) * 60);
                         self.touch();
                     }
                 }
@@ -866,6 +862,7 @@ impl Shell {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]
@@ -915,5 +912,19 @@ mod tests {
         assert_eq!(what_was_read(Some("a"), true, "a", here("a")), Read::Known { write_back: false });
         assert_eq!(what_was_read(Some("by hand"), true, "a", here("a new")), Read::New);
         assert_eq!(what_was_read(Some(""), false, "", here("new")), Read::New);
+    }
+    #[test]
+    fn each_head_counts_its_own_words_and_one_that_begins_anew_is_heard_from_nothing() {
+        let (mut mine, mut theirs) = (Words::default(), Words::default());
+        assert_eq!((mine.said(), theirs.heard(2)), (0, 0));
+        let (one, two) = (mine.next(2), mine.next(2));
+        assert_eq!((one, two, mine.said()), (Word(2, 1), Word(2, 2), 2));
+        theirs.hear(one);
+        theirs.hear(two);
+        theirs.hear(Word(3, 7));
+        assert_eq!((theirs.heard(2), theirs.heard(3), theirs.heard(4)), (2, 7, 0));
+        // The screen is gone and comes back: its words begin at one again, and those of others stay.
+        theirs.anew(2);
+        assert_eq!((theirs.heard(2), theirs.heard(3)), (0, 7));
     }
 }

@@ -24,6 +24,7 @@ impl Shell {
         let from = (0.0, -6.0);
         self.g.clip(self.hanging(self.pill_w.x, 10.0), 32.0);
         self.grown(self.anchor(), self.hung_wide(), self.home_size().0, p);
+        self.drift = self.gone_with(1);
         let spots = self.spots.len();
 
         // The clock of another zone stands under ours.
@@ -153,6 +154,10 @@ impl Shell {
         self.grown_over(self.hung_wide(), SONG.0, p);
         self.part(p, 0, (0.0, -10.0));
         let b = self.over_bar_box(SONG.0, SONG.1);
+        // A click on it opens the player.
+        if self.song_in.goal > 0.0 {
+            self.spot(&Id::Island, b);
+        }
         let art = rect(b.x + 14.0, b.y + 14.0, 50.0, 50.0);
         self.art(art, 15.0, 20.0);
         self.part(p, 1, (0.0, -10.0));

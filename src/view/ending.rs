@@ -15,6 +15,7 @@ impl Shell {
         let (x0, y0) = (b.x.round(), b.y + self.pad(8.0, 20.0));
         self.g.clip(self.hanging(self.pill_w.x, 10.0), 32.0);
         self.grown(self.anchor(), self.hung_wide(), w, p);
+        self.drift = self.gone_with(1);
         let spots = self.spots.len();
         let all = self.choices();
         let place = |k: f32| rect(x0 + EDGE + k * (TILE.0 + GAP), y0, TILE.0, TILE.1);

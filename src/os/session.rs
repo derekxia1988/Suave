@@ -88,6 +88,7 @@ pub fn shut_down() {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use windows::core::HSTRING;

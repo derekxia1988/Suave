@@ -254,6 +254,7 @@ pub struct Checked {
 }
 impl Checked {
     #[cfg(test)]
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub fn exe(&self) -> &Path {
         &self.exe
     }
@@ -348,10 +349,10 @@ const MOMENT: Duration = Duration::from_millis(1500);
 const TRIES: usize = 8;
 /// Will it be the same however often one asks? That is so where somebody has decided it. Anything else may be gone in a moment: the file
 /// is only just written, and whoever guards this computer looks into it first and holds it until then.
-fn for_good(error: i32) -> bool {
+pub(crate) fn for_good(error: i32) -> bool {
     matches!(error, 225 | 226 | 740 | 1260 | 4550..=4580 | 4582 | 4583)
 }
-fn patiently<T>(mut start: impl FnMut() -> Result<T, i32>, mut wait: impl FnMut()) -> Result<T, i32> {
+pub(crate) fn patiently<T>(mut start: impl FnMut() -> Result<T, i32>, mut wait: impl FnMut()) -> Result<T, i32> {
     let mut last = start();
     for _ in 1..TRIES {
         if !last.as_ref().is_err_and(|n| !for_good(*n)) {
@@ -466,6 +467,7 @@ pub fn command() -> i32 {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use std::io::Read;
@@ -753,6 +755,17 @@ mod tests {
         assert!(refused(225).contains("virus scanner") && refused(1260).contains("organisation") && refused(740).contains("740"));
         // All of it fits in the one line there is.
         assert!([0, 5, 32, 225, 740, 1260, 4580].into_iter().all(|n| refused(n).len() <= 70));
+    }
+    /// The two scripts stop with the same clear words at the same numbers.
+    #[test]
+    fn the_scripts_know_every_number_of_smart_app_control() {
+        for script in [include_str!("../../install.ps1"), include_str!("../../uninstall.ps1")] {
+            for n in (4540..4600).chain([225, 226, 1260]) {
+                let smart = refused(n).starts_with("Smart App Control");
+                let known = script.lines().any(|l| l.contains("$_ -in") && l.contains(&n.to_string())) || script.contains(&format!("{n} {{ 'A rule"));
+                assert!(known || !smart, "{n}");
+            }
+        }
     }
     #[test]
     fn a_file_that_is_still_looked_at_is_started_when_it_is_free() {

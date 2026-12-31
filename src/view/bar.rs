@@ -71,7 +71,7 @@ impl Shell {
     fn piece_moving(&self, piece: usize) -> bool {
         match piece {
             0 => self.style.first.moving(),
-            _ => self.quick_w.moving() && self.quick_d.x == 0.0,
+            _ => self.quick_w.moving() && self.quick_d.x == 0.0 || self.style.last.moving(),
         }
     }
     /// A piece that is on its way out takes no clicks.
@@ -139,7 +139,7 @@ impl Shell {
                 }
             } else {
                 let waves = lerp(40.0, BESIDE + 36.0, if beside { self.music_in.x } else { 0.0 });
-                self.plate = self.strip(from, (c - self.island_w / 2.0 - end - waves).clamp(60.0, 420.0), self.lift(), high);
+                self.plate = self.strip(from, (c - self.island_w / 2.0 - end - waves).clamp(0.0, 420.0), self.lift(), high);
             }
             self.headline();
         }
@@ -174,6 +174,7 @@ impl Shell {
 
         // Is there still air on both sides of the middle?
         let half = self.island_w / 2.0 + super::super::shell::style::MIDDLE_AIR;
+        self.crowd.wants(self.wanted_in_bar());
         if self.crowd.see(c - half - end, status - (c + half)) {
             self.settle();
             self.touch();
@@ -230,6 +231,35 @@ impl Shell {
         self.spot(&Id::Logo, self.strip(from, a + 38.0 - from, 0.0, self.bar()));
     }
     /// Desktops, and one more that does not exist yet. The pill grows for a new one. Says where it ends.
+    /// All that how long the things in the bar are depends on, as one number.
+    fn wanted_in_bar(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let p = &self.prefs;
+        let mut h = DefaultHasher::new();
+        let on = [
+            p.mark,
+            p.desktops,
+            p.title,
+            p.date,
+            p.seconds,
+            p.meters,
+            p.memory,
+            p.load_percent,
+            p.graphics,
+            p.traffic,
+            p.weather,
+            p.network,
+            p.sound,
+            p.bell,
+            p.battery,
+            p.percent,
+            p.language,
+            p.mic,
+        ];
+        let more = (p.bar_shape as u8, p.dated as u8, self.clock24, self.bar_at as u8, p.bar_height.to_bits(), p.frame.to_bits(), self.desks.0);
+        (on, more, self.g.w.to_bits(), self.g.h.to_bits()).hash(&mut h);
+        h.finish()
+    }
     fn dots(&mut self, x: f32) -> f32 {
         let t = self.theme;
         const STEP: f32 = 28.0;
@@ -337,7 +367,7 @@ impl Shell {
             self.turning("date", &date, true, words(x + a + 9.0, b + 2.0).moved(0.0, (SIZES.0 - SIZES.1) * 0.35), SIZES.1, 500, t.dim, Left);
         }
         self.clock_box = r;
-        self.spot(&Id::Island, self.strip(r.x, r.w, 0.0, if self.song.is_some() { self.lift() + SONG.1 } else { self.bar() }));
+        self.spot(&Id::Island, self.strip(r.x, r.w, 0.0, if self.song_in.goal > 0.0 { self.lift() + SONG.1 } else { self.bar() }));
         if !near.is_empty() {
             let at = words(x + a + b + 14.0, soon - 14.0).moved(0.0, (SIZES.0 - SIZES.1) * 0.35);
             self.g.fill(rect(at.x - 8.0, cy - 1.5, 3.0, 3.0), 1.5, t.accent);
@@ -509,7 +539,7 @@ impl Shell {
             seats.push((Seat::Page(Page::Sound, self.speaker()), SEAT));
         }
         if let Some(b) = self.items.battery.filter(|_| self.prefs.battery) {
-            let long = self.battery_long(b);
+            let long = self.battery_long();
             seats.push((Seat::Battery(b), long));
         }
         // Being quiet is said whatever is chosen, or one would wonder why nothing comes.
@@ -527,8 +557,8 @@ impl Shell {
         let left = long - last - seats.iter().map(|s| s.1).sum::<f32>();
         // Where each begins along the bar.
         let starts: Vec<f32> = seats.iter().scan(left, |at, s| Some(std::mem::replace(at, *at + s.1))).collect();
-        // The light under them glides to the page that is open.
-        let on = self.quick_in.x;
+        // The light under them glides to the page that is open. The page behind the arrow has its own light on the arrow.
+        let on = self.quick_in.x * (1.0 - self.anim(&Id::Status(Page::Tray), 4, (self.page == Page::Tray) as u8 as f32, true));
         let here = seats.iter().position(|s| matches!(s.0, Seat::Page(p, _) if p == self.page)).unwrap_or(main);
         let goal = starts[here] + SEAT / 2.0;
         if on < 0.02 {
@@ -669,8 +699,9 @@ impl Shell {
             self.g.text(&percent.to_string(), rect(x - 18.0, y - 7.5, 36.0, 15.0), 11.5, 600, ink, Centre);
         } else {
             let (x, y) = self.centre(a + 33.0);
-            let words = if percent < 100 { format!("{percent} %") } else { "100".into() };
-            self.g.text(&words, rect(x, y - 10.0, 34.0, 20.0), 12.5, 600, ink, Left);
+            // At a hundred the sign stands close, so that the figure needs no more room than the others.
+            let words = if percent < 100 { format!("{percent} %") } else { format!("{percent}%") };
+            self.g.text(&words, rect(x, y - 10.0, 36.0, 20.0), 12.5, 600, ink, Left);
         }
     }
     pub(super) fn meters(&mut self, x: f32) {

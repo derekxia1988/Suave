@@ -4,7 +4,7 @@ use windows::core::w;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, IsHungAppWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE};
 
 /// Longer than this, in 16 bit units, is not something to be handled as a line of text.
@@ -109,7 +109,41 @@ pub fn write(s: &str) -> bool {
     put(s, &[])
 }
 
+/// The list of these files as the clipboard holds one (`DROPFILES`): where the names begin, a point that is not used, two notes,
+/// and then the names, each ended by a zero and all of them by one more.
+fn file_list(paths: &[String]) -> Vec<u8> {
+    let head: [u32; 5] = [20, 0, 0, 0, 1];
+    let names = paths.iter().flat_map(|p| p.encode_utf16().chain([0])).chain([0]);
+    head.into_iter().flat_map(u32::to_le_bytes).chain(names.flat_map(u16::to_le_bytes)).collect()
+}
+/// Put files on the clipboard, to be pasted where files are taken. Says whether that worked. Not on the thread that draws.
+pub fn write_files(paths: &[String]) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let Some(owner) = Owner::new() else { return false };
+    let Some(memory) = block(&file_list(paths)) else { return false };
+    let open = Open::new(Some(owner.0));
+    if open.is_none() || unsafe { EmptyClipboard() }.is_err() {
+        let _ = unsafe { GlobalFree(Some(memory)) };
+        return false;
+    }
+    give(CF_HDROP.0 as u32, memory)
+}
+
+/// The clipboard of Windows, for the keys of text fields.
+pub struct Shared;
+impl crate::base::field::Clipboard for Shared {
+    fn read(&mut self) -> Option<String> {
+        read()
+    }
+    fn write(&mut self, text: &str) -> bool {
+        write(text)
+    }
+}
+
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 
@@ -149,6 +183,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_list_of_files_is_laid_out_as_the_clipboard_wants_it() {
+        let list = file_list(&["C:\\a".into(), "D:\\b c".into()]);
+        assert_eq!(&list[..4], &20u32.to_le_bytes());
+        assert_eq!(&list[16..20], &1u32.to_le_bytes());
+        let wide: Vec<u16> = list[20..].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+        assert_eq!(String::from_utf16_lossy(&wide), "C:\\a\0D:\\b c\0\0");
     }
 
     #[test]

@@ -1051,6 +1051,7 @@ fn pt(p: (f32, f32)) -> Vector2 {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 

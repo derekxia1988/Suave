@@ -150,6 +150,8 @@ pub struct Seen {
     pub round: f32,
     pub shade: bool,
     pub active: bool,
+    /// The beads that stand on it in the place of its buttons; 0 for none.
+    pub beads: isize,
 }
 pub struct View {
     pub count: usize,
@@ -190,7 +192,15 @@ impl Shell {
         // Read where it is written down: the desktop's process may be busy, and every question costs a visit.
         let (ids, now) = noted();
         let front = unsafe { GetForegroundWindow() };
-        let mut windows: Vec<Seen> = all_windows().into_iter().skip_while(|h| below != 0 && id(*h) != below).filter_map(|h| self.seen(h, area, &ids, now, front)).collect();
+        let (mut windows, mut beads): (Vec<Seen>, Vec<(isize, RECT)>) = (vec![], vec![]);
+        for h in all_windows().into_iter().skip_while(|h| below != 0 && id(*h) != below) {
+            if let Some(b) = shift::beads_at(h) {
+                beads.push(b);
+            } else if let Some(mut w) = self.seen(h, area, &ids, now, front) {
+                w.beads = worn(&w.at, &mut beads);
+                windows.push(w);
+            }
+        }
         // The first one of another desktop is in front as soon as it is shown.
         for d in (0..ids.len()).filter(|d| *d != now) {
             if let Some(w) = windows.iter_mut().find(|w| w.desk == Some(d)) {
@@ -229,7 +239,7 @@ impl Shell {
             }
             let full = IsZoomed(h).as_bool();
             let round = if framed && !full && !IsWindowArranged(h).as_bool() { 8.0 * GetDpiForWindow(h) as f32 / 96.0 } else { 0.0 };
-            Some(Seen { h: id(h), desk: desk.filter(|d| hidden || *d == now), at, through, round, shade: framed && !full, active: h == front })
+            Some(Seen { h: id(h), desk: desk.filter(|d| hidden || *d == now), at, through, round, shade: framed && !full, active: h == front, beads: 0 })
         }
     }
     fn switch(&self, to: usize, staged: bool) -> Result<()> {
@@ -279,6 +289,13 @@ impl Shell {
             self.manager.move_view_to_desktop(view.ok_or(E_POINTER)?.as_raw(), to.as_raw()).ok()
         }
     }
+}
+
+/// The beads that stand on the window at `at`, out of those that lie above it and are not yet on another: they are inside its upper right
+/// corner, whatever else lies between the two.
+fn worn(at: &RECT, above: &mut Vec<(isize, RECT)>) -> isize {
+    let on = |b: &RECT| b.left >= at.left && b.right <= at.right + 2 && b.top >= at.top - 2 && b.top < at.top + (at.bottom - at.top).min(96);
+    above.iter().rposition(|b| on(&b.1)).map_or(0, |n| above.remove(n).0)
 }
 
 /// How long a switch may take before it counts as refused.
@@ -597,7 +614,7 @@ impl Kit {
             let size = DwmQueryThumbnailSourceSize(Live(DwmRegisterThumbnail(self.win, paper)?).0)?;
             let main = main_screen();
             let at = pictured(at, main, (size.cx, size.cy)).filter(|p| covers(p, area)).ok_or(E_BOUNDS)?;
-            Ok(Seen { h: id(paper), desk: None, at, through: false, round: 0.0, shade: false, active: false })
+            Ok(Seen { h: id(paper), desk: None, at, through: false, round: 0.0, shade: false, active: false, beads: 0 })
         }
     }
     /// What is behind everything on this screen: the live picture of it, or else `still`, one that was painted of it.
@@ -666,6 +683,15 @@ impl Kit {
             picture.SetOffsetY2((all.top - w.at.top) as f32)?;
             cut.AddVisual(&picture, false, None)?;
             card.AddVisual(&cut, false, None)?;
+            // Its beads are a window of their own, and would be missing from the picture.
+            let mut on = RECT::default();
+            if w.beads != 0 && GetWindowRect(hwnd(w.beads), &mut on).is_ok() {
+                if let Ok((beads, keep)) = self.pin(w.beads, &card) {
+                    beads.SetOffsetX2((on.left - w.at.left) as f32)?;
+                    beads.SetOffsetY2((on.top - w.at.top) as f32)?;
+                    live.push(keep);
+                }
+            }
             Ok(card)
         }
     }
@@ -775,6 +801,10 @@ impl Slide {
             desks: None,
             kit: Kit::new(area, scale, gpu, true)?,
         })
+    }
+    /// As fast as every other movement: 1 is as it was made.
+    pub fn pace(&mut self, pace: f32) {
+        self.camera.follow_at(SPEED * pace);
     }
     /// Glide to that desktop, also in the middle of another movement. `false` if it cannot be done; nothing has happened then.
     pub fn go(&mut self, to: usize, desks: &Desks) -> bool {
@@ -990,6 +1020,7 @@ pub fn noted_now() -> (usize, usize) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     /// Only looks. Needs a desktop, so not on a build server.
@@ -1056,6 +1087,20 @@ mod tests {
             assert_eq!(pictured(all, main, (300, 200)), None);
         }
         assert!(covers(&main, &main) && !covers(&main, &r(1920, 0, 3840, 1080)));
+    }
+    #[test]
+    fn beads_go_with_the_window_they_stand_on() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let window = r(100, 100, 900, 700);
+        // Of another window beside it, and of this one, with a hidden window between.
+        let mut above = vec![(1, r(1700, 104, 1780, 124)), (2, r(808, 104, 888, 124))];
+        assert_eq!(worn(&window, &mut above), 2);
+        assert_eq!(above.len(), 1, "the other waits for its own");
+        assert_eq!(worn(&window, &mut above), 0);
+        assert_eq!(worn(&r(1000, 100, 1790, 700), &mut above), 1);
+        // In a corner of the screen they reach to its very edge; far down a window there are none.
+        assert_eq!(worn(&window, &mut vec![(3, r(820, 100, 901, 120))]), 3);
+        assert_eq!(worn(&window, &mut vec![(4, r(808, 400, 888, 420))]), 0);
     }
     #[test]
     fn a_desktop_keeps_its_name() {
@@ -1145,7 +1190,16 @@ mod tests {
             |x| unsafe { CreateWindowExW(WS_EX_TOOLWINDOW, w!("SuaveSlideTest"), w!(""), WS_POPUP | WS_VISIBLE, x, 40, 200, 100, None, None, Some(hi.into()), None) }.unwrap();
         let (one, two, all) = (window(20), window(260), window(500));
         pump(100);
-        let seen = |h: HWND, desk, x| Seen { h: id(h), desk, at: RECT { left: x, top: 40, right: x + 200, bottom: 140 }, through: false, round: 8.0, shade: true, active: false };
+        let seen = |h: HWND, desk, x| Seen {
+            h: id(h),
+            desk,
+            at: RECT { left: x, top: 40, right: x + 200, bottom: 140 },
+            through: false,
+            round: 8.0,
+            shade: true,
+            active: false,
+            beads: 0,
+        };
         // The last one has been closed since it was seen.
         let gone = Seen { h: 12345, ..seen(one, Some(1), 20) };
         let goes = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));

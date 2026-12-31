@@ -8,7 +8,7 @@ use crate::desk::shift::Shift;
 use crate::desk::{self, shift::Move};
 mod hint;
 use crate::os::dress;
-use crate::os::place::{self, answers, back, least, over, put, seen, there, under};
+use crate::os::place::{self, answers, least, over, put, seen, there, under};
 use crate::os::window::{self, every};
 use crate::os::{self, hwnd, id};
 use crate::tile::{beside, Id, Kind, Laid, Least, Place, Plan, Room, Seam, Way};
@@ -63,6 +63,15 @@ static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 static HOME: AtomicIsize = AtomicIsize::new(0);
 /// The windows that have a place, for the one who listens to the keys.
 static PLACED: Mutex<BTreeSet<Id>> = Mutex::new(BTreeSet::new());
+/// Those of ribbons of which some wait beside their screen: the number of the screen, and where along the ribbon each stands. For all
+/// desktops, where none of them may lie behind another.
+static RIBBONS: Mutex<Vec<(Id, u32, i32)>> = Mutex::new(vec![]);
+/// The windows of the ribbons of a screen that has more of them than it can show, from the start of the ribbon to its end.
+pub fn ribbons(screen: u32) -> Vec<isize> {
+    let mut all: Vec<(Id, u32, i32)> = RIBBONS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|r| r.1 == screen).copied().collect();
+    all.sort_by_key(|r| r.2);
+    all.into_iter().map(|r| r.0).collect()
+}
 const NEWS: u32 = WM_APP + 1;
 const AGAIN: u32 = WM_APP + 2;
 const TOLD: u32 = WM_APP + 3;
@@ -175,6 +184,14 @@ fn room_in((x, y, w, h): (i32, i32, i32, i32), gap: f32, scale: f32) -> Room {
 }
 /// An edge of a window was pulled: `was` is its place among the others, `from` where it stood when that began, and `is` where it stands. Each
 /// edge that has moved takes its gap along.
+/// Has it been pulled by an edge? Then the edges across from that stay. By its title all of it moves, also if it changes its size on the way, for
+/// on a screen of another scale it does.
+fn by_edge(from: Place, is: Place) -> bool {
+    let near = |a: i32, b: i32| (a - b).abs() <= 2;
+    let level = near(from.x, is.x) || near(from.x + from.w, is.x + is.w);
+    let upright = near(from.y, is.y) || near(from.y + from.h, is.y + is.h);
+    (from.w, from.h) != (is.w, is.h) && level && upright
+}
 fn pulled(s: &mut Plan, (was, from, is): (Place, Place, Place), seams: &[Seam], room: Room, need: Least) {
     let gap = room.gap;
     let edges = [
@@ -387,7 +404,8 @@ impl Hall {
                     Some(o) => o == k,
                     // Of a desktop that is not seen nothing can be said, as long as the window lives.
                     // One with a film over the whole screen comes back to its place.
-                    None => alive(i) && (Some(k.0) != now || window::fullscreen(i).is_some()),
+                    // One that is down to show the desktop keeps its place as well.
+                    None => alive(i) && (Some(k.0) != now || window::fullscreen(i).is_some() || os::away::is(i)),
                 };
                 if !there {
                     s.close(i);
@@ -396,8 +414,8 @@ impl Hall {
             }
         }
         for (i, k, was) in left {
-            // They often go one by one: whoever went before them is still known from then.
-            let full = self.away.iter().find(|((_, on), w)| *on == k && w.has(i) && w.only(|o| was.has(o)).alike(&was)).map(|(_, w)| w.clone());
+            // They often go one by one: whoever went before them is still known from then, and the rest is as it was just now.
+            let full = self.away.iter().find(|((_, on), w)| *on == k && w.has(i) && w.only(|o| was.has(o)).alike(&was)).map(|(_, w)| w.clone().sized(&was));
             self.away.insert((i, k), full.unwrap_or(was));
         }
         self.float.retain(|i| alive(*i));
@@ -422,7 +440,7 @@ impl Hall {
                 for i in before.into_iter().filter(|i| !s.has(*i)) {
                     self.asked.remove(&i);
                     self.took.remove(&i);
-                    back(hwnd(i));
+                    place::aside(hwnd(i));
                     over(hwnd(i));
                 }
             }
@@ -485,6 +503,12 @@ impl Hall {
     }
     fn publish(&self) {
         *PLACED.lock().unwrap_or_else(|e| e.into_inner()) = self.desks.values().flat_map(|s| s.ids()).collect();
+        let along = |(k, s): (&Hearth, &Plan)| {
+            let beyond = self.beyond.get(k).filter(|b| !b.is_empty())?;
+            let place = |i: Id| beyond.get(&i).or_else(|| self.stands.get(&i)).map(|p| (i, k.1, p.x));
+            Some(s.ids().into_iter().filter_map(place).collect::<Vec<_>>())
+        };
+        *RIBBONS.lock().unwrap_or_else(|e| e.into_inner()) = self.desks.iter().filter_map(along).flatten().collect();
     }
     /// Hear when one that is maximised comes back: the others may have moved on below it.
     fn listen(&mut self) {
@@ -516,7 +540,7 @@ impl Hall {
     fn pulling(&self) -> bool {
         self.held.as_ref().is_some_and(|h| {
             let is = seen(hwnd(h.who));
-            h.from.w > 0 && alive(h.who) && (h.followed || (is.w, is.h) != (h.from.w, h.from.h))
+            h.from.w > 0 && alive(h.who) && (h.followed || by_edge(h.from, is))
         })
     }
     /// One that has a place has moved. If nobody has asked it to, it goes back; but not for ever, for some insist.
@@ -586,9 +610,10 @@ impl Hall {
     fn settle(&mut self, k: Hearth, f: &Floor) {
         let need = self.need();
         if let (Some(i), Some(s)) = (self.fronts.get(&k), self.desks.get_mut(&k)) {
-            for i in s.ids().into_iter().filter(|o| o != i && zoomed(*o)) {
-                // On a ribbon it stays as large as the screen, and is glided past. Elsewhere it goes back to its place.
-                s.fill(i, true);
+            // One that filled the screen and is no longer in front goes back to its share of a ribbon, as one that is maximised goes back to
+            // its place in every layout.
+            for o in s.ids().into_iter().filter(|o| o != i) {
+                s.fill(o, false);
             }
             // Whatever has changed, the one in front is seen.
             s.show(*i, f.room, &need);
@@ -621,6 +646,7 @@ impl Hall {
         self.stands.extend(laid.all());
         self.tuck(&laid);
         self.listen();
+        self.publish();
     }
     /// Those that wait stand behind those that are seen.
     fn tuck(&self, laid: &Laid) {
@@ -630,7 +656,7 @@ impl Hall {
         let order: HashMap<Id, usize> = every().into_iter().enumerate().map(|(n, h)| (id(h), n)).collect();
         let Some((lowest, low)) = laid.places.iter().filter(|p| there(hwnd(p.0))).filter_map(|p| Some((*order.get(&p.0)?, p.0))).max() else { return };
         let held = self.held.as_ref().map(|h| h.who);
-        for (i, ..) in laid.hidden.iter().filter(|h| Some(h.0) != held && order.get(&h.0).is_some_and(|n| *n < lowest)) {
+        for (i, ..) in laid.hidden.iter().filter(|h| Some(h.0) != held && there(hwnd(h.0)) && order.get(&h.0).is_some_and(|n| *n < lowest)) {
             under(hwnd(*i), hwnd(low));
         }
     }
@@ -779,7 +805,7 @@ impl Hall {
             return;
         };
         let (is, from) = (is(), from.unwrap_or(was));
-        if from.w == 0 || (is.w, is.h) == (from.w, from.h) {
+        if from.w == 0 || !by_edge(from, is) {
             if let Some(to) = s.dropped(i, (p.x, p.y), room, &need) {
                 *s = to;
             }
@@ -792,12 +818,13 @@ impl Hall {
         let need = self.need();
         let Some(h) = self.held.as_mut().filter(|h| h.from.w > 0 && h.last.elapsed() >= FOLLOW) else { return };
         let (who, from, is) = (h.who, h.from, seen(hwnd(h.who)));
-        if (is.w, is.h) == (from.w, from.h) && !h.followed || zoomed(who) || self.float.contains(&who) {
+        if !by_edge(from, is) && !h.followed || zoomed(who) || self.float.contains(&who) {
             return;
         }
         let (Some(now), Some(f)) = (h.now, h.floors.iter().find(|f| f.id == screen_of(hwnd(who))).copied()) else { return };
-        (h.last, h.followed) = (Instant::now(), true);
-        let Some(mut s) = self.desks.get(&(now, f.number)).cloned() else { return };
+        h.last = Instant::now();
+        let Some(mut s) = self.desks.get(&(now, f.number)).cloned().filter(|s| s.has(who)) else { return };
+        h.followed = true;
         let Laid { places, seams, .. } = s.lay(f.room, &need);
         let Some(was) = places.iter().find(|p| p.0 == who).map(|p| p.1) else { return };
         pulled(&mut s, (was, from, is), &seams, f.room, &need);
@@ -818,7 +845,7 @@ impl Hall {
         let Some(held) = &self.held else { return };
         let (h, is) = (hwnd(held.who), seen(hwnd(held.who)));
         // By its edge, it changes its size and not its place.
-        let pulled = held.from.w == 0 || (is.w, is.h) == (held.from.w, held.from.h) && (is.x, is.y) != (held.from.x, held.from.y);
+        let pulled = held.from.w == 0 || !by_edge(held.from, is) && (is.x, is.y) != (held.from.x, held.from.y);
         let place = Some(()).filter(|_| pulled && !zoomed(held.who) && !self.float.contains(&held.who)).and_then(|_| self.landing(held, screen_of(h), pointer()));
         let (wish, who) = (self.wish, held.who);
         if let Some(held) = &mut self.held {
@@ -862,7 +889,7 @@ impl Hall {
     }
     fn check_on(&mut self, k: Hearth, f: &Floor) {
         self.arrived(k, f.room);
-        let mut larger = vec![];
+        let (mut larger, mut refused) = (vec![], vec![]);
         for (i, p, is) in self.astray(k, f.room) {
             let times = self.asked.get(&i).filter(|a| a.to == p).map_or(0, |a| a.times);
             // Once more, quietly: a program that has just begun has other things to do, or puts itself where it stood the last time.
@@ -874,6 +901,10 @@ impl Hall {
                 continue;
             }
             self.took.insert(i, (p, is));
+            // One that stayed smaller lies over nobody.
+            if is.w > p.w || is.h > p.h {
+                refused.push(i);
+            }
             let l = self.least.entry(i).or_insert((f.scale, (120, 120)));
             let more = larger_than(p, is, f.room.at, l.1);
             if more != l.1 && answers(hwnd(i)) {
@@ -881,8 +912,13 @@ impl Hall {
                 larger.push(i);
             }
         }
+        // The room may also have become smaller than they said from the beginning that they need. Then they lie over each other as well.
+        let crowded = |a: &Hall| a.desks.get(&k).is_some_and(|s| !s.fits(f.room, &a.need()));
         if larger.is_empty() {
-            return;
+            if refused.is_empty() || !crowded(self) {
+                return;
+            }
+            larger = refused;
         }
         // With what is known now there may be no room for all of them. Then one of those that turned out larger goes back to where it was.
         let need = self.need();
@@ -891,7 +927,7 @@ impl Hall {
             let Some(out) = larger.pop().or(front).filter(|i| s.has(*i)).or_else(|| s.ids().last().copied()) else { break };
             s.close(out);
             self.asked.remove(&out);
-            back(hwnd(out));
+            place::aside(hwnd(out));
         }
         self.settle(k, f);
     }
@@ -1070,6 +1106,7 @@ fn live(wish: Wish, show: Option<Show>, over: impl Fn() -> bool) {
         let hall = HALL.with(|h| h.borrow_mut().take());
         ears.into_iter().chain(hall.into_iter().flat_map(|h| h.ears.into_values())).for_each(|e| _ = UnhookWinEvent(e));
         PLACED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        RIBBONS.lock().unwrap_or_else(|e| e.into_inner()).clear();
         place::sweep(true);
         let _ = DestroyWindow(window);
     }
@@ -1196,7 +1233,7 @@ pub fn fly(args: &[String]) {
     while f.up() {
         let dt = last.elapsed().as_secs_f32().min(0.034);
         last = Instant::now();
-        if !f.step(dt).is_empty() {
+        if f.step(dt).iter().any(|b| b.1 == crate::desk::fly::Landed::Gone) {
             plain(h, false);
         }
         if pictures == 2 {
@@ -1209,6 +1246,7 @@ pub fn fly(args: &[String]) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     const ROOM: Room = Room { at: Place { x: 0, y: 0, w: 1010, h: 500 }, gap: 10 };
@@ -1364,6 +1402,21 @@ mod tests {
         }
     }
     #[test]
+    fn a_ribbon_that_is_longer_than_its_screen_is_told_in_its_order() {
+        let mut a = tiled(Kind::Ribbon, &[11, 12, 13, 14]);
+        a.fronts.insert((ONLY, 1), 13);
+        a.settle(K, &FLOOR);
+        assert_eq!(ribbons(1), [11, 12, 13, 14]);
+        assert_eq!(ribbons(2), Vec::<isize>::new(), "another screen has its own");
+        // One that fits on its screen has nothing that waits, and neither has another layout.
+        let mut b = tiled(Kind::Ribbon, &[11, 12]);
+        b.settle(K, &FLOOR);
+        assert!(ribbons(1).is_empty());
+        let mut c = tiled(Kind::Main, &[11, 12, 13, 14]);
+        c.settle(K, &FLOOR);
+        assert!(ribbons(1).is_empty());
+    }
+    #[test]
     fn a_window_dropped_onto_another_changes_places_with_it() {
         let mut a = tiled(Kind::Spiral, &[1, 2]);
         let [one, two] = places(&a)[..] else { panic!() };
@@ -1392,6 +1445,25 @@ mod tests {
         let one = places(&a)[0];
         a.put_down(K, 1, Some(one.1), || Place { w: 500, h: 200, ..one.1 }, POINT::default(), ROOM);
         assert_eq!(places(&a), [one]);
+    }
+    #[test]
+    fn a_title_that_is_pulled_to_another_scale_is_no_edge() {
+        let from = Place { x: 100, y: 50, w: 900, h: 600 };
+        for is in
+            [Place { w: 950, ..from }, Place { x: 60, w: 940, ..from }, Place { y: 20, h: 630, ..from }, Place { x: 60, y: 20, w: 940, h: 630 }, Place { x: 101, w: 700, ..from }]
+        {
+            assert!(by_edge(from, is), "{is:?}");
+        }
+        // Pulled along, and there it is smaller; or only pulled along.
+        for is in [Place { x: 1500, y: 50, w: 600, h: 400 }, Place { x: 1500, y: 300, w: 600, h: 400 }, Place { x: 300, ..from }, from] {
+            assert!(!by_edge(from, is), "{is:?}");
+        }
+        // Let go where it began, a little smaller than it was, it changes nothing of the others.
+        let mut a = tiled(Kind::Spiral, &[1, 2]);
+        let was = places(&a);
+        let one = was[0].1;
+        a.put_down(K, 1, Some(one), || Place { x: one.x + 9, y: one.y + 9, w: one.w - 4, h: one.h - 4 }, middle(one), ROOM);
+        assert_eq!(places(&a), was);
     }
     #[test]
     fn one_from_another_screen_is_let_in_beside_the_one_under_the_pointer() {

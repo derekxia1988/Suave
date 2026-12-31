@@ -42,14 +42,14 @@ impl Shell {
                     None => self.g.fill(*cell, round, t.higher),
                 }
                 for win in o.wins.iter().rev().filter(|x| x.on(i) && flying.is_none_or(|f| f.0 != x.h)) {
-                    self.stand_in(layout::small(*cell, w, win.at), cell.w / w, win);
+                    self.stand_in(layout::small(*cell, w, win.shown(q)), cell.w / w, win);
                 }
                 self.g.unclip();
             }
             if let Some((h, r)) = flying {
                 if let Some(win) = o.wins.iter().find(|x| x.h == h) {
                     let r = o.seen_at(w, r);
-                    self.stand_in(r, r.w / win.at.w.max(1.0), win);
+                    self.stand_in(r, r.w / win.rest().w.max(1.0), win);
                 }
             }
             // A panel is a part of the outline, which was drawn before all this.
@@ -71,7 +71,7 @@ impl Shell {
             if !blind.is_empty() {
                 self.g.clip(*cell, ROUND * q);
                 for win in blind {
-                    self.stand_in(layout::small(*cell, w, win.at), cell.w / w, win);
+                    self.stand_in(layout::small(*cell, w, win.shown(q)), cell.w / w, win);
                 }
                 self.g.unclip();
             }
@@ -96,7 +96,7 @@ impl Shell {
         let cells = o.cells(w);
         let plus = self.over_plus_of(o);
         // The miniatures lead, what is written on them follows, and it leaves first. It makes way for a panel that lies over it.
-        let panels = self.start_in.x.max(self.quick_in.x).max(self.home_in.x);
+        let panels = self.start_in.x.max(self.quick_in.x).max(self.home_in.x).max(self.sheet.coming.x).max(self.ending.coming.x);
         let seen = smooth((q - 0.55) / 0.4) * (1.0 - panels * 2.5).max(0.0);
         let dragging = o.held().is_some();
         // What is written below a window in the hand would be written on it.
@@ -111,7 +111,7 @@ impl Shell {
             let hint = seen * smooth(o.hint.x);
             if let (Some(h), Some(cell), false) = (o.pick, cells.get(o.sel), dragging) {
                 if let Some(win) = o.wins.iter().find(|x| x.h == h && x.on(o.sel)) {
-                    let r = layout::within(layout::small(*cell, w, win.at), *cell);
+                    let r = layout::within(layout::small(*cell, w, win.shown(q)), *cell);
                     self.g.alpha = hint;
                     self.g.ring(r.inset(-2.0, -2.0), 8.0 * cell.w / w + 3.0, 3.0, t.accent);
                 }
@@ -152,7 +152,7 @@ impl Shell {
                     if let Some(cell) = cells.get(i) {
                         self.g.alpha = hint;
                         if let Some(win) = o.wins.iter().find(|x| Some(x.h) == hand && x.on(i)) {
-                            let at = layout::close_at(layout::small(*cell, w, win.at), *cell);
+                            let at = layout::close_at(layout::small(*cell, w, win.shown(q)), *cell);
                             self.corner(Id::Over(Zone::Close(win.h, i)), at, &t);
                         }
                         self.g.alpha = seen;
@@ -188,7 +188,7 @@ impl Shell {
             },
         };
         let (Some(cell), Some(win)) = (cells.get(desk), o.wins.iter().find(|x| x.h == hand && x.on(desk))) else { return };
-        let r = layout::within(layout::small(*cell, self.g.w, win.at), *cell);
+        let r = layout::within(layout::small(*cell, self.g.w, win.rest()), *cell);
         let title = if self.discreet && !o.made_up() || win.title.is_empty() { self.name(&win.app) } else { win.title.clone() };
         let words = self.g.width(&title, 13.0, 600) + 2.0;
         let wide = (words + 52.0).min(cell.w - 16.0).round();

@@ -77,6 +77,7 @@ pub fn keep(on: bool) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use windows::core::{w, Interface, HSTRING, PCSTR, PSTR};

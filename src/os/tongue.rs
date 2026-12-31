@@ -90,6 +90,7 @@ pub fn next(all: &[Tongue], now: u32) -> Option<u32> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     fn made(id: u32) -> Tongue {

@@ -94,6 +94,7 @@ pub fn differ<T: PartialEq>(old: &[T], new: &[T], mut run: impl FnMut(&[T], &[T]
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     fn at(l: i32, t: i32, r: i32, b: i32) -> Area {

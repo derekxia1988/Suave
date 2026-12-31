@@ -23,6 +23,10 @@ impl Spring {
     pub fn go(&mut self, goal: f32) {
         self.goal = goal;
     }
+    /// Follow faster or slower from now on.
+    pub fn follow_at(&mut self, speed: f32) {
+        self.speed = speed;
+    }
     pub fn set(&mut self, x: f32) {
         (self.x, self.goal, self.v) = (x, x, 0.0);
     }
@@ -78,6 +82,7 @@ pub fn smooth(t: f32) -> f32 {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     fn run(hz: f32, time: f32) -> f32 {

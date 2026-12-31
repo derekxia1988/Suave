@@ -3,7 +3,9 @@
 //! address is a secret, whoever has it can read the calendar: it is never said whole, and no error carries it.
 //!
 //! Everything here takes its time and is for a thread of its own.
+use crate::base::places;
 use crate::base::release::Url;
+use crate::base::towns::Spot;
 use crate::os::update;
 use std::time::Duration;
 use windows::core::w;
@@ -117,10 +119,30 @@ fn fetch_by(trusted: fn(&str) -> Option<Url>, address: &str) -> Result<Vec<u8>, 
 }
 /// The weather at a place, on a thread of its own: what goes out is in the address, and nothing else.
 pub fn weather(address: &str) -> Result<Vec<u8>, &'static str> {
+    little(|a| trusted(a).filter(|u| u.host == crate::base::weather::HOST), address)
+}
+/// Towns by a name that somebody has typed and asked to be looked up. Says those that fit best.
+pub fn towns(text: &str) -> Result<Vec<Spot>, &'static str> {
+    let ask = |a: &str| little(|a| trusted(a).filter(|u| u.host == places::HOST), a);
+    look_up(text, ask)
+}
+fn look_up(text: &str, ask: impl Fn(&str) -> Result<Vec<u8>, &'static str>) -> Result<Vec<Spot>, &'static str> {
+    let mut any = vec![];
+    for (name, rest) in places::tries(text) {
+        let all = places::read(&String::from_utf8_lossy(&ask(&places::question(&name))?));
+        let fit = places::fitting(all.clone(), &rest);
+        if !fit.is_empty() {
+            return Ok(places::spots(&fit, crate::shell::sky::OFFERED));
+        }
+        // Better those of that name anywhere than none.
+        any = if any.is_empty() { all } else { any };
+    }
+    Ok(places::spots(&any, crate::shell::sky::OFFERED))
+}
+fn little(only: fn(&str) -> Option<Url>, address: &str) -> Result<Vec<u8>, &'static str> {
     const LITTLE: u64 = 64 << 10;
     let mut all = vec![];
     // Nobody else is asked, also if the service sends us on.
-    let only = |a: &str| trusted(a).filter(|u| u.host == crate::base::weather::HOST);
     update::get(only, address, LITTLE, Duration::from_secs(15), &mut all, &mut |_| {}).map_err(|e| if e == update::SLOW { TOO_SLOW } else { NOT_REACHED })?;
     Ok(all)
 }
@@ -149,8 +171,25 @@ fn ask() -> Option<String> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+    #[test]
+    fn a_town_is_looked_up_by_its_name_and_then_by_less_of_it() {
+        let asked = std::cell::RefCell::new(vec![]);
+        let one = r#"{"results":[{"name":"Springfield","latitude":37.2,"longitude":-93.3,"country":"United States","admin1":"Missouri"},{"name":"Springfield","latitude":39.8,"longitude":-89.6,"country":"United States","admin1":"Illinois"}]}"#;
+        let ask = |a: &str| {
+            asked.borrow_mut().push(a.split("name=").nth(1).unwrap().split('&').next().unwrap().to_owned());
+            Ok(if a.contains("name=Springfield&") { one } else { "{}" }.as_bytes().to_vec())
+        };
+        let names = |t: &str| look_up(t, ask).unwrap().into_iter().map(|s| s.name).collect::<Vec<_>>();
+        assert_eq!(names("Springfield Illinois"), ["Springfield, Illinois"]);
+        assert_eq!(asked.take(), ["Springfield%20Illinois", "Springfield"]);
+        assert_eq!(names("Springfield Atlantis"), ["Springfield, Missouri", "Springfield, Illinois"], "none fits, so all of that name");
+        assert!(names("Nowhere at all").is_empty());
+        assert_eq!(look_up("Springfield", |_| Err(NOT_REACHED)), Err(NOT_REACHED));
+        assert_eq!(look_up("", |_| panic!("nobody is asked for nothing")), Ok(vec![]));
+    }
     #[test]
     fn the_weather_is_asked_of_one_only() {
         assert_eq!(weather("https://example.org/v1/forecast"), Err(NOT_REACHED));
@@ -163,6 +202,14 @@ mod tests {
         let f = crate::base::weather::read(&String::from_utf8_lossy(&b)).unwrap();
         println!("{} bytes, {:?}, {} hours, {} days", b.len(), f.now, f.hours.len(), f.days.len());
         assert!(f.hours.len() >= 24 && f.days.len() == 6);
+    }
+    #[test]
+    #[ignore = "asks the internet"]
+    fn the_service_knows_small_towns() {
+        let all = towns("Springfield Illinois").unwrap();
+        println!("{all:?}");
+        assert!(all[0].name == "Springfield, Illinois" && (all[0].north, all[0].east) == (39.8, -89.6));
+        assert_eq!(towns("Xqzzwv").unwrap(), []);
     }
     use std::io::{Read, Write};
     use std::net::TcpListener;

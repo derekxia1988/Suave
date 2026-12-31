@@ -24,6 +24,8 @@ pub enum Repeat {
     #[default]
     Never,
     Daily,
+    /// Every so many days, two or more.
+    Days(u16),
     /// Monday to Friday.
     Weekdays,
     Weekly(u16),
@@ -72,6 +74,7 @@ impl Entry {
         let (freq, interval) = match self.repeat {
             Repeat::Never => return None,
             Repeat::Daily => (Freq::Daily, 1),
+            Repeat::Days(n) => (Freq::Daily, n),
             Repeat::Weekdays => (Freq::Weekly, 1),
             Repeat::Weekly(n) => (Freq::Weekly, n),
             Repeat::Monthly(n) => (Freq::Monthly, n),
@@ -132,6 +135,7 @@ impl Entry {
         let repeat = match self.repeat {
             Repeat::Never => None,
             Repeat::Daily => Some("every day".into()),
+            Repeat::Days(n) => Some(every(n, "day")),
             Repeat::Weekdays => Some("every weekday".into()),
             Repeat::Weekly(n) => Some(every(n, "week")),
             Repeat::Monthly(n) => Some(every(n, "month")),
@@ -200,6 +204,8 @@ impl Entry {
             ["every", n, unit] => {
                 let Some(n) = n.parse::<u16>().ok().filter(|n| *n > 0) else { return false };
                 self.repeat = match unit {
+                    "days" | "day" if n == 1 => Repeat::Daily,
+                    "days" => Repeat::Days(n),
                     "weeks" => Repeat::Weekly(n),
                     "months" => Repeat::Monthly(n),
                     "years" => Repeat::Yearly(n),
@@ -355,10 +361,13 @@ impl Book {
             return None;
         }
         e.title = tidy(&e.title)?;
+        Some(self.push(e))
+    }
+    fn push(&mut self, mut e: Entry) -> u32 {
         self.next += 1;
         (e.key, e.raw) = (self.next, None);
         self.lines.push(Line::Entry(e));
-        Some(self.next)
+        self.next
     }
     /// The one with this key says this from now on, and keeps its place.
     pub fn replace(&mut self, key: u32, mut e: Entry) -> bool {
@@ -392,7 +401,9 @@ impl Book {
                 old.remove(i);
                 continue;
             }
-            more |= read.add(e).is_some();
+            // What is in the book already is not dropped for want of room: the file may have filled it meanwhile.
+            read.push(e);
+            more = true;
         }
         // What was known and is not here any more was taken away here, or has become another one.
         for o in old {
@@ -462,6 +473,18 @@ impl Happening {
         Some((at - i64::from(before)) * 60)
     }
 }
+/// Is all of this said on time? What is more than five minutes late was missed, and is told as that.
+pub fn on_time(due: &[(i64, Happening)], now: i64) -> bool {
+    due.iter().all(|d| now - d.0 < 300)
+}
+/// What stands over reminders that are told together: `many` of them, one alone only if it was missed.
+pub fn reminders_title(many: usize, on_time: bool) -> String {
+    match (many, on_time) {
+        (1, _) => "Missed while you were away".into(),
+        (n, true) => format!("{n} reminders"),
+        (n, false) => format!("{n} reminders while you were away"),
+    }
+}
 /// The ones that have to be said after `after` and no later than `now`, the earliest first, each with its moment.
 pub fn due(all: &[Happening], usual: Option<u32>, after: i64, now: i64) -> Vec<(i64, &Happening)> {
     let mut out: Vec<(i64, &Happening)> = all.iter().filter_map(|h| Some((h.reminder(usual)?, h))).filter(|r| r.0 > after && r.0 <= now).collect();
@@ -506,6 +529,16 @@ pub fn far(day: Date, today: Date) -> String {
         format!("{many} {word}{s} ago")
     }
 }
+/// The same by days alone, within a sentence: "today", "in 360 days", "12 days ago".
+pub fn days_away(day: Date, today: Date) -> String {
+    match day.number() - today.number() {
+        0 => "today".into(),
+        1 => "tomorrow".into(),
+        -1 => "yesterday".into(),
+        n if n > 0 => format!("in {n} days"),
+        n => format!("{} days ago", -n),
+    }
+}
 /// Of the days from `a` to `b`, both counted: how many there are, how many are Monday to Friday, and the same in weeks and days.
 pub fn span(a: Date, b: Date) -> (i64, i64, String) {
     let (a, b) = (a.min(b), a.max(b));
@@ -531,6 +564,7 @@ pub fn short_day(d: Date, today: Date) -> String {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     fn d(y: i32, m: u8, d: u8) -> Date {
@@ -551,9 +585,20 @@ mod tests {
     fn what_is_written_is_read_the_same() {
         let mut b = Book::default();
         let mut all = vec![];
-        for (k, repeat) in [Repeat::Never, Repeat::Daily, Repeat::Weekdays, Repeat::Weekly(1), Repeat::Weekly(2), Repeat::Monthly(1), Repeat::Monthly(6), Repeat::Yearly(1)]
-            .into_iter()
-            .enumerate()
+        for (k, repeat) in [
+            Repeat::Never,
+            Repeat::Daily,
+            Repeat::Days(2),
+            Repeat::Days(90),
+            Repeat::Weekdays,
+            Repeat::Weekly(1),
+            Repeat::Weekly(2),
+            Repeat::Monthly(1),
+            Repeat::Monthly(6),
+            Repeat::Yearly(1),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let mut e = Entry::new(&format!("thing {k} [x] #1"), d(2027, 1, 5));
             e.repeat = repeat;
@@ -596,6 +641,16 @@ mod tests {
         assert_eq!(h.occurrences(d(2028, 1, 1), d(2028, 1, 1)), [(d(2027, 12, 30), d(2028, 1, 3))]);
     }
     #[test]
+    fn every_so_many_days() {
+        let mut e = Entry::new("water plants", d(2027, 1, 30));
+        e.repeat = Repeat::Days(3);
+        let days: Vec<(u8, u8)> = e.occurrences(d(2027, 2, 1), d(2027, 2, 9)).iter().map(|o| (o.0.m, o.0.d)).collect();
+        assert_eq!(days, [(2, 2), (2, 5), (2, 8)]);
+        assert_eq!(e.line(), "2027-01-30 water plants [every 3 days]");
+        assert_eq!(Book::read(&e.line()).entries().next().unwrap().repeat, Repeat::Days(3));
+        assert_eq!(Book::read("2027-01-30 x [every 1 days]").entries().next().unwrap().repeat, Repeat::Daily);
+    }
+    #[test]
     fn what_was_changed_in_the_file_by_hand_counts() {
         let known = "2027-01-05 a\n# note\n2027-01-06 b\n";
         let mut book = Book::read(known);
@@ -617,6 +672,22 @@ mod tests {
         let k = b.add(Entry::new(&"é".repeat(500), d(2027, 1, 1))).unwrap();
         assert_eq!(b.get(k).unwrap().title.chars().count(), LONGEST);
         assert!(!b.replace(k, Entry::new("", d(2027, 1, 1))) && b.remove(k) && !b.remove(k));
+    }
+    #[test]
+    fn a_full_book_loses_nothing_that_was_changed_here() {
+        let known: String = (0..MOST).map(|k| format!("2027-01-05 e{k}\n")).collect();
+        let mut book = Book::read(&known);
+        let first = book.entries().next().unwrap().key;
+        assert!(book.replace(first, Entry::new("changed", d(2027, 1, 5))));
+        assert!(book.take_over(&known, &known));
+        assert_eq!(book.len(), MOST);
+        assert!(book.written().contains("2027-01-05 changed\n") && !book.written().contains("2027-01-05 e0\n"));
+        // Added here while the file was filled elsewhere: both stay.
+        let known: String = (1..MOST).map(|k| format!("2027-01-05 e{k}\n")).collect();
+        let mut book = Book::read(&known);
+        book.add(Entry::new("here", d(2027, 1, 6))).unwrap();
+        book.take_over(&known, &format!("{known}2027-01-07 there\n"));
+        assert_eq!(book.len(), MOST + 1);
     }
     #[test]
     fn reminders_fall_where_they_should() {
@@ -646,6 +717,16 @@ mod tests {
         assert_eq!(soon(&all, at(5, 15, 5)), None);
     }
     #[test]
+    fn two_at_one_moment_are_on_time() {
+        let h = |title: &str| Happening::of(&Entry::new(title, d(2027, 1, 5)), d(2027, 1, 5), d(2027, 1, 5));
+        let due = |a: i64, b: i64| [(a, h("a")), (b, h("b"))];
+        assert!(on_time(&due(1000, 1000), 1000) && on_time(&due(1000, 1200), 1299));
+        assert!(!on_time(&due(1000, 1200), 1300), "the older of them was missed");
+        assert_eq!(reminders_title(2, true), "2 reminders");
+        assert_eq!(reminders_title(3, false), "3 reminders while you were away");
+        assert_eq!(reminders_title(1, false), "Missed while you were away");
+    }
+    #[test]
     fn words_about_days() {
         let today = d(2026, 12, 27);
         for (n, words) in [
@@ -669,6 +750,9 @@ mod tests {
             assert_eq!(span(a, b).1, (0..=n).filter(|k| a.plus(*k).weekday() < 5).count() as i64);
         }
         assert_eq!(long_day(d(2026, 12, 28), today), "Monday 28 December");
+        for (n, words) in [(0, "today"), (1, "tomorrow"), (-1, "yesterday"), (360, "in 360 days"), (-12, "12 days ago")] {
+            assert_eq!(days_away(today.plus(n), today), words);
+        }
         assert_eq!((short_day(d(2027, 1, 3), today), lead_words(2880), lead_words(90), lead_words(120)), ("3 Jan 2027".into(), "2 days".into(), "90 min".into(), "2 h".into()));
     }
     #[test]
@@ -766,6 +850,53 @@ mod tests {
                 let days = e.occurrences(d(2027, 1, 1), d(2027, 3, 1));
                 assert!(days.windows(2).all(|w| w[0].0 < w[1].0) && days.iter().all(|o| o.0 <= o.1), "{text:?}");
             }
+        }
+    }
+    /// Any title somebody can give an event, made as `tidy` leaves it.
+    fn any_title(d: &mut crate::base::chaos::Dice) -> Option<String> {
+        let words = ["dentist", "call", "Ana", "10:00", "25:99", "9-10", "every", "day", "all", "(all day)", "..", "2027-01-05", "until", "-", "#", "é"];
+        tidy(&d.words(&words, 6))
+    }
+    #[test]
+    fn an_event_written_to_the_file_reads_back_as_it_was() {
+        use crate::base::chaos::Dice;
+        let mut d = Dice::new(13);
+        for _ in 0..6000 {
+            let Some(title) = any_title(&mut d) else { continue };
+            let date = Date::numbered(19_000 + d.under(5000) as i64);
+            let mut e = Entry::new(&title, date);
+            e.last = date.plus(*d.pick(&[0, 0, 1, 30]));
+            let at = d.under(1440) as u16;
+            e.time = *d.pick(&[None, Some((at, None)), Some((at, Some((at + 45) % 1440)))]);
+            e.repeat = *d.pick(&[Repeat::Never, Repeat::Daily, Repeat::Days(3), Repeat::Weekdays, Repeat::Weekly(1), Repeat::Weekly(2), Repeat::Monthly(1), Repeat::Yearly(4)]);
+            if e.repeat != Repeat::Never {
+                e.until = *d.pick(&[None, Some(date.plus(400))]);
+                e.not = d.pick(&[vec![], vec![date.plus(7)], vec![date.plus(7), date.plus(14)]]).clone();
+            }
+            e.remind = *d.pick(&[Remind::Usual, Remind::Never, Remind::Before(0), Remind::Before(15), Remind::Before(90), Remind::Before(2880), Remind::Before(20_160)]);
+            let line = e.line();
+            let back = Entry::read(&line).unwrap_or_else(|| panic!("{line:?} is no event"));
+            let of = |e: &Entry| (e.title.clone(), e.date, e.last, e.time, e.repeat, e.until, e.not.clone(), e.remind);
+            assert_eq!(of(&back), of(&e), "written as {line:?}");
+        }
+    }
+    #[test]
+    fn a_file_of_events_that_is_nonsense_is_kept_as_it_is() {
+        use crate::base::chaos::Dice;
+        let good =
+            "# mine\n2027-01-05 15:00-16:00 dentist [remind 30 min]\n2027-01-08..2027-01-10 holiday\n2027-03-05 birthday Ana [every year] [not 2028-03-05]\nnonsense [every day]\n";
+        let mut d = Dice::new(14);
+        for _ in 0..3000 {
+            let text = String::from_utf8_lossy(&d.spoilt(good.as_bytes())).into_owned();
+            let book = Book::read(&text);
+            // Not one line goes missing, whether it was understood or not.
+            let written = book.written();
+            let lines = |t: &str| t.trim_start_matches('\u{feff}').lines().map(|l| l.trim_end().to_string()).collect::<Vec<_>>();
+            assert_eq!(lines(&written), lines(&text));
+            assert_eq!(Book::read(&written).written(), written);
+            // And whatever is in it can be asked when it happens.
+            let from = Date::new(2027, 1, 1).unwrap();
+            book.entries().for_each(|e| assert!(e.occurrences(from, from.plus(60)).len() <= 61));
         }
     }
 }

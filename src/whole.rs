@@ -5,7 +5,8 @@ use crate::base::date::Date;
 use crate::base::rect::Rect;
 use crate::beads::Titles;
 use crate::desk::peek::Peek;
-use crate::gfx::Gfx;
+use crate::gfx::{Gfx, Kept};
+use crate::motion::Spring;
 use crate::os::dress::Round;
 use crate::os::keys::{self, Key, Take};
 use crate::os::sound;
@@ -17,7 +18,7 @@ use crate::shell::barmenu::{self, Kind};
 use crate::shell::{Id, Page, Panel, Shell};
 use crate::sys::Msg;
 use crate::win::{self, Button};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, VK_DOWN};
@@ -30,6 +31,19 @@ const TILED: &str = "suave:tiles";
 const GLANCE: Duration = Duration::from_millis(110);
 pub const NEWS: (f32, f32) = (384.0, 92.0);
 pub const SWITCH_H: f32 = 142.0;
+/// A notification in the list, and the air after it.
+pub const CARD: f32 = crate::shell::quick::NOTE - GAP;
+pub const GAP: f32 = 8.0;
+/// How far each of the cards under the first one of a stack can be seen, and there are two of them at most.
+pub const PEEK: f32 = 7.0;
+/// The line over a stack that is spread out, with its name and what closes it.
+pub const PILE_HEAD: f32 = 32.0;
+/// No more than these of one app are spread out; the rest come as they are put away.
+pub const MOST_SPREAD: usize = 10;
+/// A card that is pulled further than this goes; one that is pulled less than the first is only clicked.
+const PULL: (f32, f32) = (8.0, 84.0);
+/// How far one that goes flies.
+const AWAY: f32 = 440.0;
 /// The live picture of the chosen window below them: how wide it may be, how high, and the air below.
 const GLIMPSE: (f32, f32, f32) = (440.0, 250.0, 20.0);
 /// On a screen that is less high than this there is no room for it.
@@ -43,6 +57,62 @@ pub struct Switch {
     since: Instant,
 }
 
+/// Notifications of one app, the newest first; where they are not grouped, each one alone.
+pub struct Pile {
+    /// What it is told apart by from the others, also while notes come and go.
+    pub key: String,
+    pub notes: Vec<Toast>,
+}
+/// How high a pile of `n` is.
+pub fn pile_h(n: usize, spread: bool) -> f32 {
+    match n {
+        0 | 1 => CARD,
+        _ if spread => PILE_HEAD + n.min(MOST_SPREAD) as f32 * (CARD + GAP) - GAP,
+        _ => CARD + PEEK * (n - 1).min(2) as f32,
+    }
+}
+/// The list as piles, in the order of the newest of each.
+pub fn piles(news: &[Toast], by_app: bool) -> Vec<Pile> {
+    let mut all: Vec<Pile> = vec![];
+    for t in news {
+        // One that nobody has put a name to goes by where it came from.
+        let key = if !by_app {
+            format!("{}\u{1}{}\u{1}{}", t.id, t.at, t.title)
+        } else if t.app.is_empty() {
+            t.source.clone()
+        } else {
+            t.app.clone()
+        };
+        match all.iter_mut().find(|p| by_app && p.key == key) {
+            Some(p) => p.notes.push(t.clone()),
+            None => all.push(Pile { key, notes: vec![t.clone()] }),
+        }
+    }
+    all
+}
+/// Where a card that was let go `x` from its place flies to; None: it comes back.
+fn flies(x: f32) -> Option<f32> {
+    (x.abs() > PULL.1).then(|| AWAY.copysign(x))
+}
+/// What tells one notification of the list from another.
+fn mark(t: &Toast) -> (u32, i64) {
+    (t.id, t.at)
+}
+
+/// A notification that is pulled to the side, or flying off.
+pub struct Flick {
+    pub id: Id,
+    /// Where the button went down, along the screen.
+    down: f32,
+    pub x: Spring,
+    /// The button is still held.
+    held: bool,
+    pulled: bool,
+    gone: bool,
+    /// It hung from the bar and has gone: it stays out of the way while the bar takes back what held it.
+    left: bool,
+}
+
 #[derive(Default)]
 pub struct Whole {
     /// Has Windows been told to step back?
@@ -54,10 +124,19 @@ pub struct Whole {
     pub room: Option<usize>,
     pub placed: Vec<(Which, (i32, i32, i32, i32))>,
     pub news: Vec<Toast>,
-    pub senders: HashMap<String, ID2D1Bitmap1>,
+    pub senders: HashMap<String, Kept>,
     /// Came since somebody last looked.
     pub unseen: usize,
     pub now: Option<(Toast, Instant)>,
+    /// One that came while the pointer was on the one that hangs there: it waits, or that one would change under the hand.
+    pub next: Option<Toast>,
+    /// The apps whose stack is spread out in the list.
+    pub spread: HashSet<String>,
+    /// Those that were in the list when the pointer came onto it. Newer ones wait, so that nothing moves under the hand.
+    pub held: Option<Vec<(u32, i64)>>,
+    /// Where the cards of the list were drawn last.
+    pub list: Rect,
+    pub flick: Option<Flick>,
     pub refused: bool,
     /// A program that was here before us and never said how it wants to hear of clicks, and until when to say so.
     pub deaf: Option<(String, Instant)>,
@@ -81,7 +160,8 @@ impl Whole {
     /// Pictures belong to the device they were made on.
     pub fn paint(&mut self, g: &Gfx) {
         self.pictures = self.tray.iter().filter_map(|i| Some((i.which.clone(), g.bitmap(i.picture.as_ref()?)?))).collect();
-        self.senders = self.news.iter().filter_map(|t| Some((t.source.clone(), g.bitmap(t.icon.as_ref()?)?))).collect();
+        // These go to the new card when they are next drawn.
+        self.senders.values_mut().for_each(Kept::let_go);
     }
     /// The icons that stand in the bar, or those behind the arrow, by their place in the list. Those that were chosen for the bar but
     /// find no room there are behind the arrow too.
@@ -133,6 +213,10 @@ impl Shell {
             self.windows_now();
             self.tiles_now();
             crate::desk::fly::wear(Some(self.sys.small()));
+            if !self.discreet {
+                // What one that fell has put down comes back up.
+                crate::os::spawn("away", || crate::os::away::sweep(false));
+            }
         }
     }
     /// Somebody takes over in a moment: only what is in our own hands is let go. What was changed in Windows stays, and the notes of how
@@ -141,6 +225,7 @@ impl Shell {
         if self.whole.on {
             keys::take(Take::default(), std::sync::Arc::new(|_| {}));
             tray::stop();
+            crate::os::away::all_back();
         }
     }
     pub fn end_whole(&mut self) {
@@ -151,7 +236,9 @@ impl Shell {
             crate::os::snap::away(false);
             crate::os::tabs::back();
             crate::desk::fly::wear(None);
+            // First the tiles give back where each stood, which the windows that are still down take along; then they come up.
             crate::tiles::off();
+            crate::os::away::all_back();
             crate::beads::off();
         }
     }
@@ -213,6 +300,26 @@ impl Shell {
         }
     }
 
+    /// For a tour, whose desktop has no windows: a switcher over those of the dock.
+    #[cfg(feature = "tour")]
+    pub fn switch_made_up(&mut self) {
+        let made = |(n, id): (usize, &crate::row::App)| Window {
+            id: 0x7FF1_0000 + n as isize,
+            title: self.name(&id.id),
+            exe: String::new(),
+            app: id.id.clone(),
+            screen: self.monitor.id,
+            minimised: false,
+            maximised: false,
+        };
+        let all: Vec<Window> = self.tasks.iter().enumerate().map(made).collect();
+        if !all.is_empty() {
+            let since = Instant::now().checked_sub(GLANCE).unwrap_or_else(Instant::now);
+            self.whole.switch = Some(Switch { at: 1.min(all.len() - 1), all, since });
+            self.settle();
+            self.touch();
+        }
+    }
     /// How wide the switcher is, and one place in it.
     pub fn switch_w(&self, n: usize) -> (f32, f32) {
         let cell = ((self.g.w - 160.0) / n.max(1) as f32).min(CELL);
@@ -264,10 +371,13 @@ impl Shell {
             self.touch();
         }
         if self.whole.now.as_ref().is_some_and(|n| n.1 <= now) {
-            if matches!(self.hot, Some(Id::News | Id::Hush | Id::Later)) {
+            // Nor does it end while it waits for the switcher, unseen.
+            let waits = self.whole.seen().is_some() && self.news_in.goal == 0.0;
+            if waits || self.on_banner() {
                 self.whole.now.as_mut().unwrap().1 = now + Duration::from_secs_f32(self.prefs.stays / 3.0);
             } else {
                 self.whole.now = None;
+                self.news_next();
                 self.settle();
             }
         }
@@ -322,21 +432,213 @@ impl Shell {
     }
     fn sender(&mut self, t: &Toast) {
         if !self.whole.senders.contains_key(&t.source) {
-            if let Some(b) = t.icon.as_ref().and_then(|p| self.g.bitmap(p)) {
-                self.whole.senders.insert(t.source.clone(), b);
+            if let Some(k) = t.icon.as_deref().cloned().and_then(Kept::new) {
+                self.whole.senders.insert(t.source.clone(), k);
             }
         }
     }
     fn arrived(&mut self, t: Toast) {
         self.sender(&t);
-        if self.open == Some(Panel::Quick) && self.page == Page::News {
+        let list = self.open == Some(Panel::Quick) && self.page == Page::News;
+        if list && self.whole.held.is_some() {
+            // It waits until the pointer has left the list. Till then nobody has seen it.
+            self.whole.unseen += 1;
+            return self.settle();
+        }
+        if list {
+            // Somebody sees it come in, so it is unread on no screen.
+            self.sys.tell_others(Msg::Counted);
             return;
         }
         self.whole.unseen += 1;
         // Once is enough, and that is on the main screen.
         if self.prefs.banners && !self.prefs.quiet && self.leads() {
-            self.whole.now = Some((t, Instant::now() + Duration::from_secs_f32(self.prefs.stays)));
+            if self.whole.now.is_some() && self.on_banner() {
+                self.whole.next = Some(t);
+            } else {
+                self.hang(t);
+            }
         }
+        self.settle();
+    }
+    fn hang(&mut self, t: Toast) {
+        // What was pulled on the one before is not the new one's.
+        self.whole.flick.take_if(|f| f.id == Id::News);
+        self.whole.now = Some((t, Instant::now() + Duration::from_secs_f32(self.prefs.stays)));
+    }
+    /// The pointer is on the notification that hangs there, or pulls at it.
+    fn on_banner(&self) -> bool {
+        matches!(self.hot, Some(Id::News | Id::Hush | Id::Later)) || self.whole.flick.as_ref().is_some_and(|f| f.id == Id::News && f.held)
+    }
+    /// The one that has waited behind the one that has gone.
+    pub(crate) fn news_next(&mut self) {
+        if let Some(t) = self.whole.next.take() {
+            self.hang(t);
+        }
+    }
+    /// What the list shows: all there are, or, while the pointer is on it, those that were there when it came.
+    pub fn listed_news(&self) -> Vec<Toast> {
+        let held = self.whole.held.as_ref();
+        self.whole.news.iter().filter(|t| held.is_none_or(|h| h.contains(&mark(t)))).cloned().collect()
+    }
+    /// How high the cards of the list are, with the air after each.
+    pub fn news_deep(&self) -> f32 {
+        let all = piles(&self.listed_news(), self.prefs.group_news);
+        if all.is_empty() {
+            return CARD + GAP;
+        }
+        all.iter().take(crate::shell::quick::MOST_NEWS).map(|p| pile_h(p.notes.len(), self.whole.spread.contains(&p.key)) + GAP).sum()
+    }
+    /// The pointer has moved: does it now stand on the list, or has it left it?
+    pub(crate) fn news_hold(&mut self) {
+        let list = self.open == Some(Panel::Quick) && self.page == Page::News;
+        let on = list && self.mouse.is_some_and(|(x, y)| self.whole.list.has(x, y));
+        if on != self.whole.held.is_some() {
+            self.whole.held = on.then(|| self.whole.news.iter().map(mark).collect());
+            if list && !on && self.whole.unseen > 0 {
+                // What has waited stands in the list now.
+                self.whole.unseen = 0;
+                self.sys.tell_others(Msg::Counted);
+            }
+            self.touch();
+            self.settle();
+        }
+    }
+    /// The list is put away: the stacks close, and nothing is held back.
+    pub(crate) fn news_leave(&mut self) {
+        self.whole.spread.clear();
+        self.whole.held = None;
+        if let Some(f) = self.whole.flick.take_if(|f| f.id != Id::News) {
+            self.flick_lands(f);
+        }
+    }
+    /// Spread a stack out, or gather it up.
+    pub(crate) fn spread(&mut self, key: &str) {
+        if !self.whole.spread.remove(key) {
+            self.whole.spread.insert(key.into());
+        }
+        self.settle();
+        self.touch();
+    }
+    /// All of one stack are put away, in Windows too. Those that are held back stay, for nobody has seen them.
+    pub(crate) fn put_away_pile(&mut self, key: &str) {
+        let Some(pile) = piles(&self.listed_news(), self.prefs.group_news).into_iter().find(|p| p.key == key) else { return };
+        pile.notes.iter().for_each(|t| self.put_away(t));
+        self.whole.spread.remove(key);
+    }
+    /// The button goes down on a notification: it may be pulled away.
+    pub(crate) fn flick_press(&mut self, id: Id) {
+        if let Some((x, _)) = self.mouse {
+            self.flick_ends();
+            self.whole.flick = Some(Flick { id, down: x, x: Spring::px(0.0, 24.0), held: true, pulled: false, gone: false, left: false });
+        }
+    }
+    /// The pointer moves with it.
+    pub(crate) fn flick_pull(&mut self) -> bool {
+        let Some((at, _)) = self.mouse else { return false };
+        let Some(f) = self.whole.flick.as_mut().filter(|f| f.held) else { return false };
+        let by = at - f.down;
+        if f.pulled || by.abs() > PULL.0 {
+            f.pulled = true;
+            f.x.set(by);
+            self.touch();
+        }
+        true
+    }
+    /// The button comes up. `true`: it was pulled, and that is no click.
+    pub(crate) fn flick_release(&mut self) -> bool {
+        let Some(f) = self.whole.flick.as_mut().filter(|f| f.held) else { return false };
+        f.held = false;
+        if !f.pulled {
+            self.whole.flick = None;
+            return false;
+        }
+        match flies(f.x.x) {
+            Some(to) => (f.gone, _) = (true, f.x.go(to)),
+            None => f.x.go(0.0),
+        }
+        self.touch();
+        true
+    }
+    /// Away without a pull, as with the middle button.
+    pub(crate) fn flick_away(&mut self, id: Id) {
+        // Off the edge of the screen it lies nearest to.
+        let to = if self.bar_at == crate::base::side::Side::Left { -AWAY } else { AWAY };
+        let mut x = Spring::px(0.0, 24.0);
+        x.go(to);
+        self.flick_ends();
+        self.whole.flick = Some(Flick { id, down: 0.0, x, held: false, pulled: true, gone: true, left: false });
+        self.touch();
+    }
+    /// One step of a card on its way. Once one has gone, it is put away for good.
+    pub(crate) fn flick_step(&mut self, dt: f32) {
+        let Some(f) = &mut self.whole.flick else { return };
+        f.x.step(dt);
+        if f.held {
+            return;
+        }
+        if f.left {
+            if self.news_in.x < 0.02 {
+                self.whole.flick = None;
+            }
+            return;
+        }
+        if !f.gone {
+            if !f.x.moving() {
+                self.whole.flick = None;
+            }
+            return;
+        }
+        // It is out of sight long before it has arrived.
+        if (f.x.goal - f.x.x).abs() > 40.0 {
+            return;
+        }
+        if let Some(f) = self.whole.flick.take() {
+            self.flick_lands(f);
+        }
+    }
+    /// Another one is touched: the one that is still on its way out is put away at once.
+    fn flick_ends(&mut self) {
+        if let Some(f) = self.whole.flick.take() {
+            self.flick_lands(f);
+        }
+    }
+    /// The other button, or Escape: one that is pulled goes back to its place. `true`: there was one.
+    pub(crate) fn flick_back(&mut self) -> bool {
+        let Some(f) = self.whole.flick.as_mut().filter(|f| f.held && f.pulled) else { return false };
+        f.held = false;
+        f.x.go(0.0);
+        self.touch();
+        true
+    }
+    fn flick_lands(&mut self, f: Flick) {
+        if !f.gone {
+            return;
+        }
+        match f.id {
+            Id::News => {
+                self.hush();
+                if self.whole.now.is_none() {
+                    self.whole.flick = Some(Flick { left: true, gone: false, ..f });
+                }
+            }
+            Id::Note(id) => {
+                if let Some(t) = self.whole.news.iter().find(|t| t.id == id).cloned() {
+                    self.put_away(&t);
+                }
+            }
+            Id::Stack(ref key) => self.put_away_pile(key),
+            _ => {}
+        }
+        self.settle();
+    }
+    /// The notification that hangs there goes; it stays in the list.
+    pub(crate) fn hush(&mut self) {
+        if self.whole.now.as_ref().is_some_and(|n| n.0.source == planner::RANG) {
+            self.hush_timer();
+        }
+        self.whole.now = None;
+        self.news_next();
         self.settle();
     }
     /// Open what the notification is about, and put it away.
@@ -353,6 +655,8 @@ impl Shell {
             agenda::ADDED => self.open_calendar(None),
             crate::shell::items::RUNNING_LOW => self.quick(Page::Power),
             crate::shell::power::CROWDED => self.sys.explorer_anew(),
+            crate::newer::FAILED => self.quick(Page::About),
+            crate::newer::NEW => self.page_of_this_release(),
             planner::LISTED => {
                 if self.open != Some(Panel::Home) {
                     self.show(Some(Panel::Home));
@@ -374,8 +678,12 @@ impl Shell {
         }
         self.whole.news.retain(|n| n.id != t.id);
         self.share_news();
+        if self.whole.next.as_ref() == Some(t) {
+            self.whole.next = None;
+        }
         if self.whole.now.as_ref().is_some_and(|n| n.0 == *t) {
             self.whole.now = None;
+            self.news_next();
         }
         self.settle();
     }
@@ -394,7 +702,8 @@ impl Shell {
         self.whole.news.clear();
         self.share_news();
         self.diary.unheard.clear();
-        self.whole.now = None;
+        (self.whole.now, self.whole.next) = (None, None);
+        self.whole.spread.clear();
         self.settle();
     }
 
@@ -482,6 +791,7 @@ impl Shell {
                 }
             }
             Key::Overview => self.overview(),
+            Key::Desktop => self.show_desktop(),
             Key::Win | Key::Search => {
                 self.unhide();
                 self.show(Some(Panel::Start));
@@ -526,13 +836,13 @@ impl Shell {
             Key::Choose => {
                 if let Some(s) = self.whole.switch.take() {
                     if let Some(w) = s.all.get(s.at) {
-                        window::show(w.id);
+                        self.bring_up(w.id);
                     }
                     self.settle();
                     self.look_soon(60);
                 } else if let Some(id) = self.whole.clicked.take().filter(|(id, front)| id != front && window::lead(window::front()) == *front).map(|c| c.0) {
                     // Clicked while Alt was still held, and it did not come. Whoever has gone elsewhere since then is left there.
-                    window::show(id);
+                    self.bring_up(id);
                 }
             }
             Key::Cancel => {
@@ -541,6 +851,9 @@ impl Shell {
                 // Back behind the film, if there is one.
                 self.look_soon(60);
             }
+            Key::Quit => self.switch_quit(),
+            Key::Small => self.switch_small(),
+            Key::Same(by) => self.same_app(by),
             Key::Close => {
                 if let Some(s) = &mut self.whole.switch {
                     if s.at < s.all.len() {
@@ -569,7 +882,59 @@ impl Shell {
         let to = ((was + by) * 50.0).round().clamp(0.0, 50.0) / 50.0;
         self.volume_by(if by > 0.0 { (to - was).max(f32::EPSILON) } else { (to - was).min(0.0) });
     }
-    /// The first press goes to the window before this one, every other one step on, and around at the ends.
+    /// Q in the switcher: every window of the chosen app is closed.
+    fn switch_quit(&mut self) {
+        let Some(s) = &self.whole.switch else { return };
+        let owners: Vec<(isize, String)> = s.all.iter().map(|w| (w.id, self.apps.owner(&w.app, &w.exe))).collect();
+        let Some((gone, at)) = without_app(&owners, s.at) else { return };
+        gone.iter().for_each(|h| window::close(*h));
+        if let Some(s) = &mut self.whole.switch {
+            s.all.retain(|w| !gone.contains(&w.id));
+            s.at = at;
+            if s.all.is_empty() {
+                self.whole.switch = None;
+            }
+        }
+        self.settle();
+    }
+    /// M in the switcher: the chosen window goes down into the dock. It goes to the end of the row, and the next one is chosen: letting
+    /// Alt go must not bring it up again.
+    fn switch_small(&mut self) {
+        let Some(s) = &mut self.whole.switch else { return };
+        if s.all.get(s.at).is_none_or(|w| w.minimised) {
+            return;
+        }
+        let mut w = s.all.remove(s.at);
+        w.minimised = true;
+        let h = w.id;
+        s.all.push(w);
+        if s.all.get(s.at).is_none_or(|w| w.minimised) {
+            s.at = s.all.iter().position(|w| !w.minimised).unwrap_or(s.at);
+        }
+        if s.all.iter().all(|w| w.minimised) {
+            self.whole.switch = None;
+        }
+        self.put_down(h);
+        self.settle();
+    }
+    /// Alt and the key above Tab: the next window of the app in front, in the order they were opened, without showing anything else.
+    fn same_app(&mut self, by: i32) {
+        if self.open.is_some() || self.over.is_some() {
+            return;
+        }
+        if let Some(next) = self.next_of_app(&self.wins, by) {
+            if !self.discreet {
+                window::show(next);
+            }
+            self.look_soon(60);
+        }
+    }
+    /// The window that Alt and the key above Tab would go to from the one in front, among these.
+    pub(crate) fn next_of_app(&self, wins: &[Window], by: i32) -> Option<isize> {
+        let front = window::lead(window::front());
+        let here: Vec<(isize, String)> = wins.iter().filter(|w| !w.minimised || w.id == front).map(|w| (w.id, self.apps.owner(&w.app, &w.exe))).collect();
+        next_of(&here, front, by)
+    }
     /// A word on the key that turns it on and off. Not over something that is said only once, such as a reminder.
     pub(crate) fn say_tiled(&mut self, on: bool) {
         if self.whole.now.as_ref().is_some_and(|n| n.0.source != TILED) {
@@ -615,12 +980,66 @@ impl Shell {
     }
 }
 
+/// The windows of the app of the one at `at`, and where the choice stands once they are gone.
+fn without_app(all: &[(isize, String)], at: usize) -> Option<(Vec<isize>, usize)> {
+    let app = &all.get(at)?.1;
+    let gone = all.iter().filter(|w| w.1 == *app).map(|w| w.0).collect();
+    let stay = all.iter().filter(|w| w.1 != *app).count();
+    Some((gone, all[..at].iter().filter(|w| w.1 != *app).count().min(stay.saturating_sub(1))))
+}
+/// The window of the same app that is `by` places on from `front`, around at the ends. None where there is no other.
+fn next_of(all: &[(isize, String)], front: isize, by: i32) -> Option<isize> {
+    let app = &all.iter().find(|w| w.0 == front)?.1;
+    let same: Vec<isize> = all.iter().filter(|w| w.1 == *app).map(|w| w.0).collect();
+    let at = same.iter().position(|h| *h == front)?;
+    same.get((at as i32 + by).rem_euclid(same.len() as i32) as usize).copied().filter(|h| *h != front)
+}
+
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     fn tray(chosen: &[bool]) -> Whole {
         let icon = |(n, c): (usize, &bool)| Icon { which: Which::Window(n as isize, 0), tip: String::new(), picture: None, exe: String::new(), hidden: false, chosen: *c };
         Whole { tray: chosen.iter().enumerate().map(icon).collect(), ..Default::default() }
+    }
+    fn note(id: u32, app: &str) -> Toast {
+        Toast { id, app: app.into(), source: String::new(), title: format!("{id}"), body: String::new(), icon: None, at: 1000 - i64::from(id) }
+    }
+    #[test]
+    fn notes_of_one_app_lie_as_a_pile_where_the_newest_came() {
+        let news = [note(1, "Mail"), note(2, "Chat"), note(3, "Mail"), note(4, ""), note(5, "Mail")];
+        let ids = |p: &Pile| p.notes.iter().map(|t| t.id).collect::<Vec<_>>();
+        let all = piles(&news, true);
+        assert_eq!(all.iter().map(ids).collect::<Vec<_>>(), [vec![1, 3, 5], vec![2], vec![4]]);
+        assert_eq!(all[0].key, "Mail");
+        let all = piles(&news, false);
+        assert_eq!(all.iter().map(ids).collect::<Vec<_>>(), [[1], [2], [3], [4], [5]]);
+        assert!((0..5).all(|a| (a + 1..5).all(|b| all[a].key != all[b].key)));
+    }
+    #[test]
+    fn a_pile_shows_two_edges_at_most_and_spread_out_every_note() {
+        assert_eq!((pile_h(1, false), pile_h(1, true)), (CARD, CARD));
+        assert_eq!([2, 3, 9].map(|n| pile_h(n, false)), [CARD + PEEK, CARD + 2.0 * PEEK, CARD + 2.0 * PEEK]);
+        assert_eq!(pile_h(3, true), PILE_HEAD + 3.0 * CARD + 2.0 * GAP);
+        assert_eq!(pile_h(99, true), pile_h(MOST_SPREAD, true));
+    }
+    #[test]
+    fn a_short_pull_comes_back_and_a_long_one_goes() {
+        assert_eq!([flies(0.0), flies(60.0), flies(-60.0)], [None; 3]);
+        assert_eq!([flies(120.0), flies(-90.0)], [Some(AWAY), Some(-AWAY)]);
+    }
+    #[test]
+    fn the_windows_of_one_app_are_known_among_the_others() {
+        let all: Vec<(isize, String)> = [(1, "a"), (2, "b"), (3, "a"), (4, "a"), (5, "b")].map(|w| (w.0, w.1.into())).into();
+        assert_eq!([1, -1].map(|by| next_of(&all, 3, by)), [Some(4), Some(1)]);
+        assert_eq!((next_of(&all, 4, 1), next_of(&all, 2, -1), next_of(&all, 9, 1), next_of(&all[..2], 1, 1)), (Some(1), Some(5), None, None));
+        // Without them the choice stands on the one that came after, or on the last.
+        assert_eq!(without_app(&all, 2), Some((vec![1, 3, 4], 1)));
+        assert_eq!(without_app(&all, 0), Some((vec![1, 3, 4], 0)));
+        assert_eq!(without_app(&all, 4), Some((vec![2, 5], 2)));
+        assert_eq!(without_app(&all[..1], 0), Some((vec![1], 0)));
+        assert_eq!(without_app(&all, 7), None);
     }
     #[test]
     fn what_finds_no_room_in_the_bar_is_behind_the_arrow() {

@@ -563,6 +563,7 @@ pub fn hertz(mhz: u32) -> String {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     fn told(v: &[(&str, f64)]) -> Vec<(String, f64)> {

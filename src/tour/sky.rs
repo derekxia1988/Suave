@@ -24,6 +24,16 @@ fn told(code: u8, warm: f32) -> Arc<Forecast> {
         .collect();
     Arc::new(f)
 }
+fn looked_up() -> Vec<crate::base::towns::Spot> {
+    [("Springfield, Missouri", 37.2, -93.3), ("Springfield, Illinois", 39.8, -89.6), ("Springfield, Massachusetts", 42.1, -72.6)]
+        .into_iter()
+        .map(|(n, north, east)| crate::base::towns::Spot { name: n.into(), north, east })
+        .collect()
+}
+fn type_in(s: &mut Shell, words: &str) {
+    s.poke(&Id::TownField);
+    words.chars().for_each(|c| s.event(Ev::Char(c)));
+}
 pub fn tell(s: &mut Shell, code: u8, warm: f32) {
     if let Some(at) = s.weather.spot.clone() {
         s.message(Msg::Weather(at, crate::shell::sky::greenwich(), Ok(told(code, warm))));
@@ -133,6 +143,51 @@ pub fn steps() -> Vec<Do> {
             s.message(Msg::Weather(at, crate::shell::sky::greenwich(), Err("Could not be reached")));
             s.weather.degrees() == "29\u{b0}" && s.weather.failed.is_some()
         }),
+        Now(|s| type_in(s, "York")),
+        Wait(400),
+        Check("one whose name is only a part of another is looked up", |s| {
+            let offered = s.weather.answers().iter().any(|a| a.name == "New York");
+            key(s, ENTER);
+            let asked = matches!(&s.weather.sought, Some((t, None)) if t == "York");
+            key(s, ENTER);
+            offered && asked && s.prefs.town == "Lisbon"
+        }),
+        Now(|s| (0..4).for_each(|_| key(s, 0x08))),
+        Now(|s| type_in(s, "Springfield I")),
+        Wait(700),
+        Check("a town that is not in the list can be looked up", |s| {
+            roomy(s) && s.weather.answers().is_empty() && there(s, Id::TownSeek) && !matches!(&s.weather.sought, Some((t, _)) if t == "Springfield I")
+        }),
+        Shot("a4b-look-up"),
+        Now(|s| key(s, ENTER)),
+        Wait(400),
+        Check("enter does that, and it says so", |s| roomy(s) && !there(s, Id::TownSeek) && matches!(&s.weather.sought, Some((t, None)) if t == "Springfield I")),
+        Now(|s| s.message(Msg::Towns("Springfield".into(), Ok(vec![])))),
+        Check("the answer to other words is none", |s| matches!(&s.weather.sought, Some((_, None)))),
+        Now(|s| s.message(Msg::Towns("Springfield I".into(), Err("Could not be reached")))),
+        Wait(500),
+        Check("one that did not work can be tried again", |s| roomy(s) && there(s, Id::TownSeek)),
+        Now(|s| s.message(Msg::Towns("Springfield I".into(), Ok(vec![])))),
+        Wait(500),
+        Check("none of that name is said", |s| roomy(s) && !there(s, Id::TownSeek) && s.weather.seek_line().is_some()),
+        Shot("a4c-not-found"),
+        Now(|s| s.message(Msg::Towns("Springfield I".into(), Ok(looked_up())))),
+        Wait(700),
+        Check("what was found is offered", |s| roomy(s) && there(s, Id::TownPick(2)) && !there(s, Id::TownSeek)),
+        Shot("a4d-found"),
+        Now(|s| s.event(Ev::Char('l'))),
+        Wait(300),
+        Check("other words are another question", |s| s.weather.answers().is_empty() && there(s, Id::TownSeek)),
+        Now(|s| key(s, 0x08)),
+        Wait(300),
+        Check("one of them is chosen", |s| s.poke(&Id::TownPick(1))),
+        Wait(700),
+        Check("and kept with where it is", |s| {
+            s.prefs.town == "Springfield, Illinois (39.8, -89.6)" && s.weather.spot.as_ref().is_some_and(|p| p.name == "Springfield, Illinois" && p.north == 39.8)
+        }),
+        Now(|s| tell(s, 2, 24.0)),
+        Wait(700),
+        Shot("a4e-chosen"),
         Now(|s| lit(s, false)),
         Now(|s| {
             s.clock24 = !s.clock24;

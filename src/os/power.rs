@@ -256,6 +256,7 @@ fn of(like: &BATTERY_INFORMATION, stands: &BATTERY_STATUS) -> Option<Cell> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     fn like(flags: u32, new: u32, full: u32, cycles: u32) -> BATTERY_INFORMATION {

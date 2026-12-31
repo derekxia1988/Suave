@@ -517,6 +517,8 @@ pub fn helper(args: &[String], there: impl Fn() -> bool) {
     }
     crate::setup::stop_installed();
     let _ = std::fs::remove_file(file());
+    // Not left to the line above, which keeps its hands off the screens while the note of the hand-over was still fresh.
+    os::night::put_back();
     os::toast::banners(true);
     os::snap::away(false);
     os::tabs::back();
@@ -545,6 +547,7 @@ pub fn look(args: &[String]) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]

@@ -21,7 +21,7 @@ use crate::os::tongue::Tongue;
 use crate::os::tray::{Icon, Which};
 use crate::os::update::Release;
 use crate::os::window::Window;
-use crate::prefs::{Dated, Engine, Marks, Material, Mode, Prefs};
+use crate::prefs::{Dated, Engine, Hot, Marks, Material, Mode, Prefs};
 use crate::settings::Opt;
 use crate::shell::barmenu::{Deed, Kind as Menu};
 use crate::shell::dock::layout::{Act, Row};
@@ -34,10 +34,16 @@ use crate::win::{Button, Ev};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+mod asks;
+mod day;
+mod ends;
 mod glimpse;
 mod heads;
+mod icons;
 mod keys;
+mod notes;
 mod power;
+mod reach_all;
 mod shapes;
 mod sky;
 mod vitals;
@@ -139,7 +145,7 @@ fn typed(s: &mut Shell, q: &str) {
 }
 /// Dark or light, whatever this computer has chosen, and another colour with it so that all of it is made anew.
 fn lit(s: &mut Shell, dark: bool) {
-    s.dark = dark;
+    s.wear(dark);
     s.message(Msg::Paper(String::new(), Some(crate::theme::oklch(0.6, 0.12, if dark { 265.0 } else { 40.0 }))));
 }
 fn found(s: &Shell) -> usize {
@@ -151,7 +157,7 @@ fn made_up(s: &Shell, desks: usize) -> Vec<Win> {
     let (w, h) = (s.g.w, s.g.h);
     let win = |n: isize, desk: usize, name: &str, title: &str, x: f32, y: f32, wide: f32, tall: f32| -> Win {
         let at: Rect = rect((x * w).round(), (y * h).round(), (wide * w).round(), (tall * h).round());
-        Win { h: n, desk: Some(desk), at, through: false, title: title.into(), app: app(name) }
+        Win { h: n, desk: Some(desk), at, rest: None, through: false, title: title.into(), app: app(name) }
     };
     let mut all = vec![
         win(3, 0, "Calculator", "Calculator", 0.66, 0.46, 0.2, 0.46),
@@ -186,6 +192,27 @@ const BACK: u16 = 0x08;
 const END: u16 = 0x23;
 /// The window that somebody has clicked, or how many there were.
 static CHOSEN: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// Where the windows stood before the desktop was shown.
+static STOOD: std::sync::Mutex<Vec<(isize, windows::Win32::Foundation::RECT)>> = std::sync::Mutex::new(vec![]);
+/// Those windows, from the front to the back as they lay.
+fn stood() -> Vec<isize> {
+    STOOD.lock().unwrap().iter().map(|w| w.0).collect()
+}
+/// Is every one of them up, and where it was?
+fn all_up() -> bool {
+    let all = STOOD.lock().unwrap();
+    crate::os::away::here().is_empty() && all.iter().all(|w| crate::desk::fly::sizes(w.0).is_some_and(|now| now.0 == w.1))
+}
+/// Which of them lies over the others.
+fn on_top() -> isize {
+    let all = stood();
+    crate::os::window::every().into_iter().map(|h| h.0 as isize).find(|h| all.contains(h)).unwrap_or(0)
+}
+/// As a program or somebody else would show it (9, restored) or put it down (6, minimised).
+fn shown(h: isize, how: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindowAsync, SHOW_WINDOW_CMD};
+    let _ = unsafe { ShowWindowAsync(windows::Win32::Foundation::HWND(h as _), SHOW_WINDOW_CMD(how)) };
+}
 use std::sync::atomic::Ordering::Relaxed;
 fn middle_of(s: &Shell, id: &Id) -> Option<(i32, i32)> {
     let r = s.spots.iter().rev().find(|s| s.0 == *id)?.1;
@@ -312,6 +339,11 @@ fn as_made(s: &mut Shell) {
     let was = std::mem::take(&mut s.prefs);
     s.apply(&was);
 }
+fn set_glass(s: &mut Shell, on: bool) {
+    let was = s.prefs.clone();
+    s.prefs.material = if on { Material::Glass } else { Material::Solid };
+    s.apply(&was);
+}
 /// A few apps in the dock, with windows that nobody has, and the dock up.
 fn lined_up(s: &mut Shell) {
     let usual = ["File Explorer", "Terminal", "Notepad", "Calculator", "Paint", "Photos", "Settings"];
@@ -391,6 +423,31 @@ fn docked(s: &mut Shell) {
     opened(s, 5, "Paint", "A map.png - Paint");
     s.relay();
     s.settle();
+}
+/// The wheel, turned over an app of the dock.
+fn spin(s: &mut Shell, by: i32, name: &str) {
+    let (at, k) = (icon_at(s, name), s.monitor.scale);
+    s.over_hand(Ev::Move, at);
+    s.event(Ev::Wheel(by, (at.0 * k) as i32, (at.1 * k) as i32));
+}
+/// A ribbon of five windows, two of them seen: the others wait behind those.
+fn ribbon(s: &Shell) -> Vec<Win> {
+    let wide = ((s.g.w - 30.0) / 2.0).round();
+    let half = |right: bool| rect(if right { 20.0 + wide } else { 10.0 }, 54.0, wide, s.g.h - 64.0);
+    let room = rect(20.0, 0.0, s.g.w - 40.0, s.g.h);
+    let rests = crate::shell::overview::layout::side_by_side(&[half(false); 5], 10.0, room);
+    let mut all = made_up(s, 3);
+    let app = all.swap_remove(0).app;
+    let win = |(n, rest): (usize, Rect)| Win {
+        h: n as isize + 1,
+        desk: Some(0),
+        at: half(n > 2),
+        rest: Some(rest),
+        through: false,
+        title: format!("Window {}", n + 1),
+        app: app.clone(),
+    };
+    rests.into_iter().enumerate().map(win).collect()
 }
 fn mid(s: &Shell, id: &Id) -> (f32, f32) {
     s.spots.iter().rev().find(|p| p.0 == *id).map_or((-1.0, -1.0), |p| p.1.middle())
@@ -623,6 +680,16 @@ fn all_reachable(s: &mut Shell) -> bool {
         println!("cannot be clicked at {:?}: {off:?}", s.bar_at);
     }
     off.is_empty()
+}
+/// The `n`th file of the folder in SUAVE_SLOW, for measuring by hand what large files do to the card of Quick Look.
+fn glance_one(s: &mut Shell, n: usize) {
+    let Some(at) = std::env::var_os("SUAVE_SLOW") else { return };
+    let mut all: Vec<_> = std::fs::read_dir(at).into_iter().flatten().flatten().map(|e| e.path().to_string_lossy().into_owned()).collect();
+    all.sort();
+    if let Some(f) = all.get(n) {
+        println!("asked for {f} at {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap());
+        s.glance_at(f, rect(900.0, 700.0, 200.0, 40.0));
+    }
 }
 /// What the open panel offers to click lies in the box it was said to stand in.
 fn contents_inside(s: &mut Shell) -> bool {
@@ -1500,6 +1567,94 @@ fn tight() -> Vec<Do> {
         all.extend([Now(shape), Wait(1500), Shot(shot), Check("nothing in the bar touches", apart), Music(true), Wait(1500), Shot(music), Check("nor while music plays", apart)]);
         all.extend([Now(|s| s.set(Opt::Side, 2)), Wait(1500), Check("nor where it stands upright", apart), Now(|s| s.set(Opt::Side, 0)), Music(false), Wait(1300)]);
     }
+    // What stands in the last island stays in it, whatever hangs there, narrower or wider or as good as the same.
+    fn held(s: &mut Shell) -> bool {
+        let (from, to) = s.pieces_along()[2];
+        let long = s.bar_at.length(s.screen());
+        let bar: Vec<_> = s.spots.iter().filter(|p| matches!(p.0, Id::Load | Id::Weather | Id::Status(_) | Id::Battery)).map(|p| p.1).collect();
+        !bar.is_empty()
+            && to <= long
+            && bar.iter().map(|r| if s.bar_at.upright() { (r.y, r.bottom()) } else { (r.x, r.right()) }).all(|r| r.0 >= from - 0.5 && r.1 <= to + 0.5)
+            && to - from >= s.style.status - 0.5
+    }
+    fn change(s: &mut Shell, what: impl FnOnce(&mut crate::prefs::Prefs)) {
+        let was = s.prefs.clone();
+        what(&mut s.prefs);
+        s.apply(&was);
+    }
+    fn wider(s: &mut Shell, on: bool) {
+        s.weather.spot = on.then(|| crate::base::towns::find("Lisbon")).flatten();
+        change(s, |p| (p.graphics, p.weather, p.traffic) = (on, on, on));
+    }
+    all.extend([Part("hung"), Now(|s| wider(s, true)), Wait(1400), Shot("hung-0-bar"), Check("everything stands in the last island", held)]);
+    let steps: [(fn(&mut Shell), &str); 4] = [
+        (|s| s.show(Some(Panel::Quick)), "hung-1-quick"),
+        (|s| s.quick(crate::shell::Page::Bar), "hung-2-settings"),
+        (|s| s.quick(crate::shell::Page::Main), "hung-3-back"),
+        (|s| change(s, |p| (p.weather, p.traffic) = (false, false)), "hung-4-nearly-as-wide"),
+    ];
+    for (step, shot) in steps {
+        // On the way there as well, and on every side and with news.
+        all.extend([Now(step), Wait(90), Check("also on the way", held), Wait(1100), Check("and with that open", held), Check("as deep as it says", roomy), Shot(shot)]);
+    }
+    all.extend([Now(|s| s.show(None)), Wait(900), Now(|s| wider(s, true)), Wait(1200)]);
+    all.push(Now(|s| s.message(Msg::Toast(Event::New(note(1, "Ana", "Are you coming to the lake on Sunday?"))))));
+    all.extend([Wait(1000), Check("a banner hangs from it as well", held), Shot("hung-5-news"), Now(|s| s.whole.now = None), Wait(900)]);
+    let sides: [(fn(&mut Shell), [&str; 3]); 3] = [
+        (|s| s.set(Opt::Side, 1), ["hung-6-below", "hung-6-below-half", "hung-6-below-news"]),
+        (|s| s.set(Opt::Side, 2), ["hung-7-left", "hung-7-left-half", "hung-7-left-news"]),
+        (|s| s.set(Opt::Side, 3), ["hung-8-right", "hung-8-right-half", "hung-8-right-news"]),
+    ];
+    for (side, [open, half, news]) in sides {
+        all.extend([
+            Now(side),
+            Wait(1500),
+            Now(|s| s.show(Some(Panel::Quick))),
+            Wait(110),
+            Shot(half),
+            Wait(1100),
+            Check("on this side as well", held),
+            Shot(open),
+            Now(|s| s.show(None)),
+            Wait(900),
+        ]);
+        all.extend([
+            Now(|s| s.message(Msg::Toast(Event::New(note(1, "Ana", "Are you coming to the lake on Sunday?"))))),
+            Wait(1100),
+            Check("and with news", held),
+            Shot(news),
+            Now(|s| s.whole.now = None),
+            Wait(900),
+        ]);
+    }
+    all.extend([Now(|s| s.set(Opt::Side, 0)), Wait(1200)]);
+    // A notification and the switcher, with so many windows that they would meet.
+    fn body(s: &mut Shell) -> bool {
+        s.style.there.iter().skip(1).all(|t| t.goal == 1.0)
+    }
+    all.extend([
+        Part("meeting"),
+        Now(|s| s.message(Msg::Toast(Event::New(note(1, "Ana", "Are you coming to the lake on Sunday?"))))),
+        Wait(700),
+        Check("a notification is out", |s| s.news_in.goal == 1.0 && body(s)),
+        Now(|s| s.on_key(Key::Next)),
+        Now(|s| {
+            if let Some(w) = &mut s.whole.switch {
+                w.all = w.all.iter().cycle().take(15).cloned().collect();
+            }
+        }),
+        Wait(130),
+        Now(|s| s.on_key(Key::Next)),
+        Wait(700),
+        Check("it waits for a wide switcher, and that has its glass", |s| s.whole.seen().is_some() && s.news_in.goal == 0.0 && s.style.there[1].goal == 1.0),
+        Shot("hung-9-switcher"),
+        Now(|s| s.on_key(Key::Cancel)),
+        Wait(700),
+        Check("then it is back", |s| s.news_in.goal == 1.0 && body(s)),
+        Now(|s| s.whole.now = None),
+        Now(|s| wider(s, false)),
+        Wait(1200),
+    ]);
     all
 }
 /// What touches or does not fit on the screen as everything is chosen now, in words.
@@ -1864,6 +2019,13 @@ impl Tour {
             Wait(1200),
             Shot("15-music-liquid"),
             Now(|s| s.prefs.music = crate::prefs::Music::Bars),
+            Part("a new song"),
+            Now(next_song),
+            Wait(900),
+            Check("a click on the new song opens the player", |s| s.poke(&Id::Island) && s.open == Some(Panel::Home)),
+            Wait(900),
+            Now(|s| s.show(None)),
+            Wait(600),
             Music(false),
             Wait(900),
             Round("whole"),
@@ -1918,6 +2080,8 @@ impl Tour {
             Wait(700),
             Shot("23-news-list"),
             Check("the list is as deep as it says", roomy),
+            Check("those of one app spread out", |s| s.poke(&Id::Stack("Messages".into()))),
+            Wait(700),
             Check("one can be put away", |s| s.poke(&Id::NoteOff(2)) && s.whole.news.len() == 3),
             Check("or all of them", |s| s.poke(&Id::Clear) && s.whole.news.is_empty()),
             Wait(400),
@@ -2009,6 +2173,83 @@ impl Tour {
             Film("quick-out", |s| s.show(None), (1440, 0, 480, 520)),
             Film("search", |s| s.show(Some(Panel::Start)), (560, 560, 800, 472)),
             Now(|s| s.show(None)),
+            Film("sheet", |s| s.show(Some(Panel::Sheet)), (300, 0, 1320, 800)),
+            Film("sheet-out", |s| s.show(None), (300, 0, 1320, 800)),
+            Now(|s| s.show(Some(Panel::Quick))),
+            Wait(900),
+            Film("sheet-from-quick", |s| s.show(Some(Panel::Sheet)), (300, 0, 1620, 800)),
+            Now(|s| s.show(None)),
+            Wait(700),
+            Now(|s| s.set(Opt::Shape, 3)),
+            // With all that somebody may have in the bar the last island is longer than the panel.
+            Now(|s| {
+                let p = &mut s.prefs;
+                (p.graphics, p.load_percent, p.traffic, p.meters, p.memory) = (true, true, true, true, true);
+                s.settle();
+            }),
+            Wait(1200),
+            Now(|s| s.show(Some(Panel::Quick))),
+            Wait(900),
+            Film("sheet-from-quick-isles", |s| s.show(Some(Panel::Sheet)), (300, 0, 1620, 800)),
+            Now(|s| s.show(None)),
+            Now(|s| s.set(Opt::Shape, 0)),
+            Wait(1200),
+            Round("pace"),
+            Until(|s| !s.apps.apps.is_empty()),
+            Now(|s| {
+                s.set(Opt::Shape, 3);
+                s.set(Opt::Material, 1);
+            }),
+            Wait(2500),
+            Part("by key"),
+            Now(|s| s.show(Some(Panel::Sheet))),
+            Wait(500),
+            Part("rest"),
+            Now(|s| s.show(None)),
+            Wait(6000),
+            Now(|s| s.show(Some(Panel::Quick))),
+            Wait(4500),
+            Part("from quick"),
+            Now(|s| _ = s.poke(&Id::Sheet)),
+            Wait(500),
+            Part("rest"),
+            Now(|s| s.show(None)),
+            Wait(1000),
+            Round("slow-files"),
+            Until(|s| !s.apps.apps.is_empty()),
+            Now(|s| {
+                s.set(Opt::Shape, 3);
+                s.set(Opt::Material, 1);
+                s.prefs.clear = 1.0;
+                s.settle();
+            }),
+            Wait(2500),
+            Part("one"),
+            Now(|s| glance_one(s, 0)),
+            Wait(3500),
+            Now(|s| _ = s.glance_close()),
+            Wait(700),
+            Part("two"),
+            Now(|s| glance_one(s, 1)),
+            Wait(3500),
+            Now(|s| _ = s.glance_close()),
+            Wait(700),
+            Part("three"),
+            Now(|s| glance_one(s, 2)),
+            Wait(3500),
+            Now(|s| _ = s.glance_close()),
+            Wait(700),
+            Part("many"),
+            Now(|s| glance_one(s, 3)),
+            Wait(60),
+            Now(|s| glance_one(s, 4)),
+            Wait(60),
+            Now(|s| glance_one(s, 5)),
+            Wait(3500),
+            Now(|s| _ = s.glance_close()),
+            Wait(700),
+            Part("rest"),
+            Wait(500),
             Round("hands"),
             Now(|s| s.sys.measure(false)),
             Until(|s| !s.apps.apps.is_empty()),
@@ -2024,8 +2265,10 @@ impl Tour {
             Now(|s| s.event(Ev::Key(0x26))),
             Check("up goes to the next answer", |s| s.sel == Some(1)),
             Now(|s| s.event(Ev::Key(0x1B))),
+            Check("Escape empties the field first", |s| s.open == Some(Panel::Start) && s.query.is_empty()),
+            Now(|s| s.event(Ev::Key(0x1B))),
             Wait(400),
-            Check("Escape closes it", |s| s.open.is_none() && !s.takes(s.g.w / 2.0, s.g.h - 200.0)),
+            Check("and then closes it", |s| s.open.is_none() && !s.takes(s.g.w / 2.0, s.g.h - 200.0)),
             Check("the pill can be clicked", |s| s.poke(&Id::Island)),
             Wait(400),
             Check("home is open", |s| s.open == Some(Panel::Home) && s.takes(s.g.w / 2.0, 200.0)),
@@ -2263,6 +2506,125 @@ impl Tour {
             Check("the middle button closes one and the others stay", |s| s.whole.switch.as_ref().is_some_and(|w| w.all.len() as isize == CHOSEN.load(Relaxed) - 1)),
             Now(|s| s.on_key(Key::Cancel)),
             Wait(400),
+            // There is no wallpaper on the desktop of a tour, so a picture stands in for it.
+            Now(|s| {
+                let (w, h) = (s.stage.2 as u32, s.stage.3 as u32);
+                let paper = Picture { w, h, bgra: vec![0x50; (w * h * 4) as usize] };
+                s.stills.extend(crate::desk::still(s.g.device(), &paper).map(|t| (s.monitor.id, t)));
+                *STOOD.lock().unwrap() = s.stack().iter().filter(|w| !w.minimised).filter_map(|w| Some((w.id, crate::desk::fly::sizes(w.id)?.0))).collect();
+                s.on_key(Key::Desktop);
+            }),
+            Check("the windows are on their way out, over themselves", |s| s.desktop_moves() && crate::os::away::here().is_empty()),
+            Until(|s| !s.desktop_moves()),
+            Check("then they are down, and nothing of the stage is left", |s| {
+                let (down, stood) = (crate::os::away::here().len(), STOOD.lock().unwrap().len());
+                println!("down {down} of {stood}, {}", s.stirs());
+                down == stood && stood >= 3 && !s.desktop_moves()
+            }),
+            Wait(300),
+            Now(|s| s.on_key(Key::Desktop)),
+            Until(|s| !s.desktop_moves()),
+            Wait(300),
+            Check("and back they are, each where it was", |_| {
+                let stood = STOOD.lock().unwrap();
+                crate::os::away::here().is_empty() && stood.iter().all(|w| crate::desk::fly::sizes(w.0).is_some_and(|now| now.0 == w.1))
+            }),
+            // Asked for again before they are down, they turn round and nothing has happened to them.
+            Now(|s| s.on_key(Key::Desktop)),
+            Wait(60),
+            Now(|s| s.on_key(Key::Desktop)),
+            Until(|s| !s.desktop_moves()),
+            Check("turned round on their way, none has gone down", |_| {
+                let stood = STOOD.lock().unwrap();
+                crate::os::away::here().is_empty() && stood.iter().all(|w| crate::desk::fly::sizes(w.0).is_some_and(|now| now.0 == w.1))
+            }),
+            Check("and Windows has said of each that it is up, so none carries a note", |_| stood().iter().all(|h| !crate::os::away::noted(*h))),
+            // With nothing drawn, as with a film up, the clock sees them down and up.
+            Now(|s| {
+                s.no_frames(true);
+                s.on_key(Key::Desktop);
+            }),
+            Until(|s| !s.desktop_moves()),
+            Check("with nothing drawn they go down all the same", |_| crate::os::away::here().len() == stood().len()),
+            Now(|s| s.on_key(Key::Desktop)),
+            Until(|s| !s.desktop_moves()),
+            Wait(400),
+            Check("and come back", |_| all_up()),
+            Now(|s| s.no_frames(false)),
+            // Without animations they are asked down at once, and one can be wanted before they are there.
+            Now(|s| {
+                s.still = true;
+                s.on_key(Key::Desktop);
+                let last = *stood().last().unwrap();
+                CHOSEN.store(last, Relaxed);
+                assert!(s.desktop_wants(last));
+            }),
+            Until(|s| !s.desktop_moves()),
+            Wait(600),
+            Check("one that is wanted while they go down brings them back, and lies on top", |_| all_up() && on_top() == CHOSEN.load(Relaxed)),
+            // The word another screen sends.
+            Now(|s| s.on_key(Key::Desktop)),
+            Until(|s| !s.desktop_moves()),
+            Wait(200),
+            Now(|s| {
+                let second = stood()[1];
+                CHOSEN.store(second, Relaxed);
+                s.message(Msg::Wanted(second));
+            }),
+            Until(|s| !s.desktop_moves()),
+            Wait(600),
+            Check("a window wanted from another screen brings all back, and lies on top", |_| all_up() && on_top() == CHOSEN.load(Relaxed)),
+            Now(|s| s.message(Msg::Wanted(CHOSEN.load(Relaxed)))),
+            Wait(300),
+            Check("and asked again, nothing is put down for it", |s| all_up() && !s.desktop_moves()),
+            // Brought up without Suave, as by an icon beside the clock, and then minimised by hand.
+            Now(|s| s.on_key(Key::Desktop)),
+            Until(|s| !s.desktop_moves()),
+            Wait(200),
+            Now(|_| shown(stood()[0], 9)),
+            Wait(500),
+            Check("one brought up by somebody else loses its note", |_| !crate::os::away::noted(stood()[0])),
+            Now(|_| shown(stood()[0], 6)),
+            Wait(500),
+            Check("and minimised by hand it is none of those that are away", |_| !crate::os::away::here().contains(&stood()[0])),
+            Now(|s| s.on_key(Key::Desktop)),
+            Until(|s| !s.desktop_moves()),
+            Wait(400),
+            Check("the others come back and it stays down", |_| {
+                let all = stood();
+                crate::os::away::here().is_empty() && crate::os::window::minimised(all[0]) && all[1..].iter().all(|h| !crate::os::window::minimised(*h))
+            }),
+            // Nothing is left that we could put down.
+            Now(|_| stood().iter().for_each(|h| shown(*h, 6))),
+            Wait(500),
+            Now(|s| {
+                CHOSEN.store(s.asked_windows as isize, Relaxed);
+                s.on_key(Key::Desktop);
+            }),
+            Check("with nothing to put down, Windows is asked to do it", |s| s.asked_windows as isize == CHOSEN.load(Relaxed) + 1 && !s.desktop_moves()),
+            Now(|s| {
+                s.still = !crate::os::wishes().motion;
+                stood().iter().for_each(|h| shown(*h, 9));
+            }),
+            Wait(600),
+            Now(|s| {
+                s.stills.clear();
+                s.on_key(Key::Next);
+            }),
+            Wait(60),
+            Now(|s| s.on_key(Key::Next)),
+            Wait(700),
+            Now(|s| s.on_key(Key::Small)),
+            Wait(700),
+            Shot("81-switcher-small"),
+            Check("M puts the chosen window down and chooses another", |s| {
+                s.whole.switch.as_ref().is_some_and(|w| w.all.last().is_some_and(|x| x.minimised) && !w.all[w.at].minimised)
+            }),
+            Now(|s| s.on_key(Key::Quit)),
+            Wait(600),
+            Check("Q closes every window of the app", |s| s.whole.switch.is_none()),
+            Now(|s| s.on_key(Key::Cancel)),
+            Wait(400),
             Round("idle"),
             // As in earnest: Windows shows what it can show by itself.
             Now(|s| s.humming_only = true),
@@ -2354,6 +2716,19 @@ impl Tour {
                 s.settle();
             }),
             Wait(500),
+            Check("a line that does something lights under the pointer", |s| {
+                rest_over(s, Id::Do("Win A"));
+                s.hot == Some(Id::Do("Win A"))
+            }),
+            Wait(300),
+            Shot("47-sheet-line"),
+            Check("and a click does it", |s| s.poke(&Id::Do("Win A")) && s.open == Some(Panel::Quick)),
+            Wait(900),
+            Check("back to the sheet", |s| {
+                s.show(Some(Panel::Sheet));
+                s.open == Some(Panel::Sheet)
+            }),
+            Wait(900),
             Check("the other name can be clicked", |s| s.poke(&Id::Half(1)) && s.sheet.part == 1),
             Wait(70),
             Shot("33-sheet-turning"),
@@ -2381,9 +2756,11 @@ impl Tour {
             Wait(400),
             Shot("40-sheet-none"),
             Check("nothing is found and it says so", |s| found(s) == 0 && s.sheet_most() == 0.0),
-            Check("Escape closes it", |s| {
+            Check("Escape empties the field, and once more closes it", |s| {
                 s.event(Ev::Key(0x1B));
-                s.open.is_none()
+                let empty = s.open == Some(Panel::Sheet) && s.sheet.query.is_empty();
+                s.event(Ev::Key(0x1B));
+                empty && s.open.is_none()
             }),
             Wait(600),
             Check("and nothing of it takes clicks", |s| !s.takes(s.g.w / 2.0, 300.0)),
@@ -2572,6 +2949,11 @@ impl Tour {
                 s.open.is_none() && s.over_up()
             }),
             Wait(500),
+            Now(|s| s.show(Some(Panel::Sheet))),
+            Wait(900),
+            Check("nothing under the sheet of shortcuts takes a click", |s| s.over_up() && !s.spots.iter().any(|p| matches!(p.0, Id::Over(_)))),
+            Now(|s| s.show(None)),
+            Wait(600),
             Check("and once more leaves", |s| {
                 key(s, ESCAPE);
                 !s.over_up()
@@ -2608,6 +2990,104 @@ impl Tour {
             Wait(700),
             Check("asked again it goes away", |s| s.over.is_none()),
             Now(|s| s.wear(true)),
+            Wait(600),
+            Now(|s| many(s, 3)),
+            Wait(900),
+            Check("a number is the desktop with that number", |s| {
+                s.event(Ev::Char('3'));
+                !s.over_up() && s.desks.1 == 2
+            }),
+            Wait(900),
+            Now(|s| {
+                let w = ribbon(s);
+                s.overview_made_up(2, 0, w);
+            }),
+            Wait(900),
+            Shot("51-over-ribbon"),
+            Check("every window of a long ribbon can be pointed at by itself", |s| {
+                let at: Vec<f32> = (1..=5).map(|h| s.over_spot(Zone::Window(h, 0)).0).collect();
+                at[0] > 0.0 && at.windows(2).all(|p| p[1] > p[0] + 20.0)
+            }),
+            Now(|s| point(s, Zone::Window(4, 0))),
+            Wait(400),
+            Shot("51-over-ribbon-hover"),
+            Now(|s| s.over_drop()),
+            Wait(600),
+            // The corners.
+            Check("a corner is given something to do", |s| {
+                s.set(Opt::Hot(0), Hot::Desks.at());
+                s.prefs.hot_top_left == Hot::Desks
+            }),
+            Now(|s| s.event(Ev::Move(0, 0))),
+            Wait(90),
+            Shot("52-corner-swells"),
+            Check("it is not there at once", |s| !s.over_up() && s.swelling.goal == 1.0),
+            Wait(900),
+            Check("resting in the corner shows all desktops", |s| s.over_up() && s.swelling.x == 0.0),
+            Now(|s| s.event(Ev::Move(1, 1))),
+            Wait(600),
+            Check("staying there does nothing more", |s| s.over_up()),
+            Now(|s| {
+                s.event(Ev::Move(300, 300));
+                s.event(Ev::Move(0, 0));
+            }),
+            Wait(900),
+            Check("and coming again takes them away", |s| !s.over_up()),
+            Wait(600),
+            Check("the lower right one the search", |s| {
+                s.set(Opt::Hot(3), Hot::Search.at());
+                s.prefs.hot_bottom_right == Hot::Search
+            }),
+            Now(|s| {
+                let k = s.monitor.scale;
+                s.event(Ev::Move((s.g.w * k) as i32 - 1, (s.g.h * k) as i32 - 1));
+            }),
+            Wait(90),
+            Shot("52-corner-swells-below"),
+            Wait(900),
+            Check("there is the search", |s| s.open == Some(Panel::Start)),
+            Now(|s| {
+                s.show(None);
+                s.event(Ev::Leave);
+            }),
+            Wait(600),
+            Check("and back to nothing", |s| {
+                s.set(Opt::Hot(0), 0);
+                s.set(Opt::Hot(3), 0);
+                s.prefs.corners_hot() == [Hot::Nothing; 4]
+            }),
+            Now(|s| s.event(Ev::Move(0, 0))),
+            Wait(400),
+            Check("a corner that is given nothing does nothing", |s| !s.over_up() && s.swelling.goal == 0.0 && s.open.is_none()),
+            Now(|s| s.event(Ev::Leave)),
+            Wait(600),
+            // A window that was pulled there, or something carried there, was not thrown at the corner.
+            Now(|s| {
+                s.set(Opt::Hot(0), Hot::Desks.at());
+                s.corner_dropped((s.stage.0, s.stage.1));
+                s.event(Ev::Move(0, 0));
+            }),
+            Wait(600),
+            Check("a window let go in a corner does not set it off", |s| !s.over_up() && s.swelling.goal == 0.0),
+            Now(|s| {
+                s.event(Ev::Leave);
+                s.event(Ev::Over(0, 0));
+                s.event(Ev::Out);
+                s.event(Ev::Move(0, 0));
+            }),
+            Wait(600),
+            Check("nor does something carried there", |s| !s.over_up()),
+            Now(|s| {
+                s.event(Ev::Leave);
+                s.event(Ev::Move(0, 0));
+            }),
+            Wait(900),
+            Check("once it has been left it counts again", |s| s.over_up()),
+            Now(|s| {
+                s.over_drop();
+                s.set(Opt::Hot(0), 0);
+                s.event(Ev::Leave);
+            }),
             Wait(600),
             Round("reach"),
             Until(|s| !s.apps.apps.is_empty()),
@@ -2881,6 +3361,9 @@ impl Tour {
                 lined_up(s);
             }),
             Wait(1200),
+            // The rest of the page is further down.
+            Now(|s| s.page_up.go((s.page_h(s.page) - s.quick_h()).max(0.0))),
+            Wait(500),
             Check("tight corners", |s| pull(s, Id::Slide(Opt::Round), 0.0) && s.prefs.round < 0.6),
             Check("and a thin frame", |s| pull(s, Id::Slide(Opt::Frame), 0.2) && s.prefs.frame == 4.0),
             Wait(900),
@@ -3078,6 +3561,9 @@ impl Tour {
             Wait(800),
             Check("there at once", |s| set(s, Opt::Turn, 1) && s.prefs.glide && s.prefs.at_once),
             Check("or left to Windows", |s| set(s, Opt::Turn, 2) && !s.prefs.glide),
+            Check("a corner of the screen is chosen", |s| set(s, Opt::HotOf, 1)),
+            Wait(400),
+            Check("and given something to do", |s| set(s, Opt::Hot(1), 2) && s.prefs.hot_top_right == Hot::Desktop),
             Wait(500),
             Shot("90-windows-turns"),
             Check("all desktops can be shown from there", |s| s.poke(&Id::AllDesks) && s.over_up()),
@@ -3115,6 +3601,25 @@ impl Tour {
             Check("light bar", |s| s.poke(&Id::Go(Page::Bar))),
             Wait(900),
             Shot("94-light-bar"),
+            // Four outputs, two of them of one maker, and the end of the page, where one of them is chosen to be listened to.
+            Now(|s| {
+                let one = |id: &str, name: &str, of: &str| crate::os::sound::Device { id: id.into(), name: name.into(), of: of.into(), headphones: false };
+                let all = vec![
+                    one("a", "Speakers", "Realtek(R) Audio"),
+                    one("b", "Digital Output", "Realtek(R) Audio"),
+                    one("c", "Speakers", "7.1 Surround Sound"),
+                    one("d", "Monitor", "HDMI Audio"),
+                ];
+                s.sound.out.devices = all;
+                s.settle();
+                s.page_up.set(s.page_h(s.page) - s.quick_h());
+                s.touch();
+            }),
+            Wait(600),
+            Check("which output the music listens to can be chosen", |s| s.poke(&Id::Set(Opt::MusicFrom, 3)) && s.prefs.music_from == "c"),
+            Wait(600),
+            Shot("94-listens-to"),
+            Check("and left to Suave again", |s| s.poke(&Id::Set(Opt::MusicFrom, 0)) && s.prefs.music_from.is_empty()),
             Check("light dock", |s| s.poke(&Id::Go(Page::Dock))),
             Wait(900),
             Shot("95-light-dock"),
@@ -3341,6 +3846,28 @@ impl Tour {
             Check("leaving takes a moment", |s| s.dock.up),
             Wait(900),
             Check("and then nothing is left", put_away),
+            Now(docked),
+            Wait(600),
+            Now(|s| {
+                s.before = NOBODY + 1;
+                rest_on(s, "File Explorer");
+            }),
+            Check("the wheel over an icon goes on to its next window, and shows which", |s| {
+                spin(s, -120, "File Explorer");
+                s.before == NOBODY + 2 && out(s, "File Explorer", false)
+            }),
+            Wait(900),
+            Shot("57-wheel"),
+            Check("and back", |s| {
+                spin(s, 120, "File Explorer");
+                s.before == NOBODY + 1
+            }),
+            Now(|s| {
+                s.event(Ev::Leave);
+                s.before = 0;
+            }),
+            Wait(1200),
+            Check("and it goes when the pointer does", put_away),
             Now(docked),
             Wait(600),
             Now(|s| {
@@ -3657,7 +4184,7 @@ impl Tour {
                 file(s, "- [ ] by hand again\n");
                 s.add_task("from the search");
             }),
-            Wait(1200),
+            Wait(2600),
             Check("and stays when something is added", |s| !s.planner.kept || on_disk() == "- [ ] by hand again\n- [ ] from the search\n"),
             Now(|s| {
                 s.planner.kept = false;
@@ -3728,6 +4255,20 @@ impl Tour {
             Wait(300),
             Shot("69-cross"),
             Check("its cross takes it away", |s| {
+                let cross = Id::TaskOff(s.planner.list.tasks[1].key);
+                s.poke(&cross) && s.planner.list.tasks.len() == 3
+            }),
+            Wait(600),
+            Shot("69-taken"),
+            Check("it can be brought back to where it was", |s| {
+                let was: Vec<String> = s.planner.removed.iter().map(|t| t.1.text.clone()).collect();
+                s.poke(&Id::BringTask) && s.planner.list.tasks.len() == 4 && s.planner.list.tasks[1].text == was[0]
+            }),
+            Wait(600),
+            Now(|s| rest_over(s, Id::Task(s.planner.list.tasks[1].key))),
+            Wait(300),
+            Shot("69-brought-back"),
+            Check("and taken away again", |s| {
                 let cross = Id::TaskOff(s.planner.list.tasks[1].key);
                 s.poke(&cross) && s.planner.list.tasks.len() == 3
             }),
@@ -4352,7 +4893,17 @@ impl Tour {
             Wait(1500),
             Shot("cal-28-reminder"),
             Check("a reminder hangs from the bar", |s| s.whole.now.as_ref().is_some_and(|n| n.0.title == "stretch your legs" && n.0.source.starts_with(crate::agenda::REMIND))),
-            Check("Later puts it off ten minutes", |s| s.poke(&Id::Later) && s.whole.now.is_none() && s.diary.later.len() == 1 && s.diary.later[0].0 == s.now + 600),
+            // It hangs over all desktops as well, and there it is the same button.
+            Now(|s| many(s, 2)),
+            Wait(800),
+            Now(|s| {
+                let at = mid(s, &Id::Later);
+                click_at(s, at, Button::Left);
+            }),
+            Check("Later puts it off ten minutes, and all desktops stay", |s| {
+                s.over_up() && s.whole.now.is_none() && s.diary.later.len() == 1 && s.diary.later[0].0 == s.now + 600
+            }),
+            Now(|s| s.over_drop()),
             Wait(400),
             Now(|s| {
                 s.diary.later.clear();
@@ -4373,6 +4924,25 @@ impl Tour {
             Check("a click on it opens the calendar", |s| s.poke(&Id::News) && s.open == Some(Panel::Home) && s.diary.chosen == Some(s.today().plus(-1))),
             Wait(600),
             Now(|s| s.show(None)),
+            Wait(600),
+            Now(|s| {
+                for title in ["team call", "dentist"] {
+                    let mut e = crate::base::agenda::Entry::new(title, s.today());
+                    (e.time, e.remind) = (Some((minute(s), None)), crate::base::agenda::Remind::Before(0));
+                    s.diary.book.add(e);
+                }
+                s.diary.told = s.now - 120;
+                s.remind_now(false);
+            }),
+            Wait(900),
+            Shot("cal-29b-two-at-once"),
+            // The one that was put off above may have come due along with them.
+            Check("two at one moment are told together, on time", |s| s.whole.now.as_ref().is_some_and(|n| n.0.title.ends_with(" reminders") && n.0.body.contains("team call"))),
+            Check("and Later puts them all off", |s| {
+                let both = s.poke(&Id::Later) && s.diary.later.len() >= 2 && s.diary.later.iter().all(|l| l.0 == s.now + 600);
+                s.diary.later.clear();
+                both
+            }),
             Wait(600),
             Check("under do not disturb it only waits in the list", |s| {
                 let mut e = crate::base::agenda::Entry::new("quiet one", s.today());
@@ -5275,10 +5845,15 @@ impl Tour {
                 .into_iter()
                 .chain(shapes::shapes())
                 .chain(vitals::steps())
+                .chain(day::steps())
+                .chain(notes::steps())
+                .chain(icons::steps())
                 .chain(power::steps())
                 .chain(sky::steps())
                 .chain(glimpse::steps())
                 .chain(keys::steps())
+                .chain(asks::steps())
+                .chain(ends::steps())
                 .chain(looks())
                 .chain(heads::heads())
                 .chain(tight())
@@ -5286,7 +5861,8 @@ impl Tour {
                 .chain(mix("mix-bottom", |s| s.set(Opt::Side, 1)))
                 .chain(mix("mix-left", |s| s.set(Opt::Side, 2)))
                 .chain(mix("mix-right", |s| s.set(Opt::Side, 3)))
-                .chain(items()),
+                .chain(items())
+                .chain(reach_all::steps()),
         );
         steps.extend([
             Round("quit"),
@@ -5315,7 +5891,9 @@ impl Tour {
                     round = r;
                 }
                 // That one is only for those who ask for it.
-                only.map_or(!(["show", "hum", "idle", "tight", "heads", "tab", "glimpse"].contains(&round) || round.starts_with("mix-")), |o| o == round)
+                only.map_or(!(["show", "hum", "idle", "tight", "heads", "tab", "glimpse"].contains(&round) || round.starts_with("mix-") || round.starts_with("all-")), |o| {
+                    o == round
+                })
             })
             .collect();
         steps.push(Check("what was painted in parts is what painting it whole gives", exact));
@@ -5387,6 +5965,7 @@ impl Tour {
                         position: 83.0,
                         length: 214.0,
                         at: Instant::now(),
+                        speed: 1.0,
                         next: true,
                         previous: true,
                         seek: true,
@@ -5471,6 +6050,11 @@ impl Tour {
         let (x, side) = ((whole.w - whole.h) / 2, whole.h);
         let row = |r: u32| ((r * whole.w + x) * 4) as usize..((r * whole.w + x + side) * 4) as usize;
         Picture { w: side, h: side, bgra: (0..side).flat_map(|r| whole.bgra[row(r)].to_vec()).collect() }
+    }
+    /// A picture could not be painted: that is a fault in every round, whatever was to be seen on it.
+    pub fn spoilt(&mut self, e: &windows::core::Error) {
+        println!("a picture did not come out in {}: {e:?}", self.part);
+        self.checks.push(("every picture came out", false));
     }
     pub fn frame(&mut self, since: Option<Duration>, work: [f32; 4]) {
         self.frames.push((self.part, since, work));

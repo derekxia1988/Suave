@@ -1,5 +1,5 @@
 //! Where the larger towns are, roughly, so that no name has to be sent anywhere to find out. A tenth of a degree is some ten
-//! kilometres, which is all the weather is asked about. Whoever is not here writes the two numbers instead.
+//! kilometres, which is all the weather is asked about. One that is not here can be looked up (`places.rs`), or written as two numbers.
 
 /// Name, degrees north and degrees east.
 #[rustfmt::skip]
@@ -86,9 +86,23 @@ pub struct Spot {
     pub east: f32,
 }
 
-/// Two numbers, north and east, or a town of the list, by its name or how it begins.
+impl Spot {
+    /// As it is written down: by its name if that finds it again, and else with where it is.
+    pub fn kept(&self) -> String {
+        if find(&self.name).as_ref() == Some(self) {
+            self.name.clone()
+        } else {
+            format!("{} ({:.1}, {:.1})", self.name, self.north, self.east)
+        }
+    }
+}
+/// Two numbers, north and east, or a town of the list, by its name or how it begins; or "Name (38.7, -9.1)", as one is kept that is not in it.
 pub fn find(text: &str) -> Option<Spot> {
     let text = text.trim();
+    if let Some((name, at)) = text.strip_suffix(')').and_then(|t| t.rsplit_once('(')) {
+        let name = name.trim();
+        return find(at).filter(|s| !name.is_empty() && s.name.starts_with(|c: char| c.is_ascii_digit() || c == '-')).map(|s| Spot { name: name.into(), ..s });
+    }
     // "52,5 13,4" is written with commas for points where that is the custom.
     let apart: Vec<&str> = text.split([' ', ';']).filter(|s| !s.is_empty()).collect();
     let commas = |s: &str| s.split_once(',').is_some_and(|(a, b)| a.ends_with(|c: char| c.is_ascii_digit()) && b.starts_with(|c: char| c.is_ascii_digit()));
@@ -134,6 +148,7 @@ fn plain(s: &str) -> String {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]
@@ -154,6 +169,14 @@ mod tests {
         assert_eq!((s.north, s.east, s.name.as_str()), (38.7, -9.1, "38.7, -9.1"));
         assert_eq!(find("-33.87 151.21").map(|s| (s.north, s.east)), Some((-33.9, 151.2)));
         assert_eq!(find("95, 10"), None);
+        // One that was looked up is found again by where it is, and one of the list by its name.
+        let far = Spot { name: "Springfield, Illinois".into(), north: 39.8, east: -89.6 };
+        assert_eq!((far.kept().as_str(), find(&far.kept())), ("Springfield, Illinois (39.8, -89.6)", Some(far.clone())));
+        assert_eq!(find("Berlin").unwrap().kept(), "Berlin");
+        assert_eq!(Spot { name: "Berlin".into(), ..far }.kept(), "Berlin (39.8, -89.6)", "another one of that name");
+        for odd in ["(1, 2)", "x (", "x ()", "x (Berlin)", "x (95, 1)", ")", "()"] {
+            assert_eq!(find(odd), None, "{odd}");
+        }
         assert_eq!(find("10, 190"), None);
         // With commas for points, and the first half of that.
         assert_eq!(find("52,5 13,4").map(|s| (s.north, s.east)), Some((52.5, 13.4)));

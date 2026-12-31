@@ -133,6 +133,7 @@ pub fn notes(changelog: &str, from: Version, to: Version) -> Vec<String> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     fn v(s: &str) -> Version {
@@ -228,5 +229,33 @@ mod tests {
         let n = notes(&odd, v("0.1.0"), v("0.2.0"));
         assert_eq!(n[0], "a[31mred [b");
         assert_eq!((n[1].len(), n.len()), (LONGEST_NOTE, MOST_NOTES));
+    }
+    /// Whatever the answers and the list of changes say, however they got spoilt: nothing falls, and what is let through is what may be.
+    #[test]
+    fn spoilt_answers_about_versions_are_read_or_refused() {
+        use crate::base::chaos::Dice;
+        let good = [
+            "https://github.com/VoxDroid/Suave/releases/tag/v0.9.0",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sp=r&sig=a%2Fb",
+            "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08  suave.exe\r\n",
+            "# Changes\n\n## [0.9.0] - 2027-01-01\n\n- [Tiles](https://example.org) keep their **share**.\n  Also after a restart.\n\n## 0.8.0\n\nA sentence.\n",
+        ];
+        let mut d = Dice::new(9);
+        for round in 0..6000 {
+            let text = String::from_utf8_lossy(&d.spoilt(good[round % good.len()].as_bytes())).into_owned();
+            if let Some(u) = trusted(&text) {
+                assert!(HOSTS.contains(&u.host.as_str()) && u.secure && u.port == 443 && u.path.starts_with('/'), "{text:?} gave {u:?}");
+                assert!(text.to_ascii_lowercase().starts_with(&format!("https://{}", u.host)), "{text:?} gave {u:?}");
+            }
+            if let Some(v) = tag(&text, RELEASES) {
+                assert!(text.ends_with(&v.to_string()) || text.contains('0'), "{text:?} gave {v}");
+            }
+            if let Some(sum) = checksum(&text) {
+                let hex: String = sum.iter().map(|b| format!("{b:02x}")).collect();
+                assert!(text.to_ascii_lowercase().contains(&hex), "{text:?}");
+            }
+            let all = notes(&text, Version([0, 0, 0]), Version([u32::MAX, 0, 0]));
+            assert!(all.len() <= MOST_NOTES && all.iter().all(|l| !l.is_empty() && l.chars().count() <= LONGEST_NOTE && !l.chars().any(char::is_control)), "{all:?}");
+        }
     }
 }

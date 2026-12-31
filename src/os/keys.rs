@@ -6,6 +6,7 @@ use crate::tile::Way;
 use crate::tiles::Do;
 use bindings::Binding;
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -51,6 +52,14 @@ pub enum Key {
     Cancel,
     /// Delete or W while Alt+Tab is going on: close that window.
     Close,
+    /// Q while Alt+Tab is going on: close every window of that app.
+    Quit,
+    /// M while Alt+Tab is going on: that window goes down into the dock.
+    Small,
+    /// Alt and the key above Tab: the next window of the app in front, or with Shift the one before.
+    Same(i32),
+    /// Win+D: the windows go aside and the desktop is seen, or they come back.
+    Desktop,
     Louder,
     Quieter,
     Mute,
@@ -136,6 +145,10 @@ struct Machine {
     slash: (u16, bool),
     /// The window in front is none of those that tile.
     loose: bool,
+    /// The stroke is that of the key above Tab, on a keyboard where Alt with it means nothing else.
+    above: bool,
+    /// The app in front has another window on this desktop for that key to go to. Where it has none the key is the program's.
+    peers: bool,
 }
 impl Machine {
     fn set(&mut self, take: Take) {
@@ -235,12 +248,13 @@ impl Machine {
         }
         self.win = None;
         let again = again && self.is_ours(vk);
-        let key = self.meaning(vk, held).filter(|k| matches!(k, Key::Next | Key::Back | Key::Step(..) | Key::Choose | Key::Cancel | Key::Close) || again || !game());
+        let switching = |k: &Key| matches!(k, Key::Next | Key::Back | Key::Step(..) | Key::Choose | Key::Cancel | Key::Close | Key::Quit | Key::Small);
+        let key = self.meaning(vk, held).filter(|k| switching(k) || again || !game());
         if again {
             // Kept until it is released, even if Win is up by now: otherwise the S of Win+S would be typed into the search field.
             let more = key.filter(|k| match k {
                 Key::Next | Key::Back => self.wheel.is_none(),
-                _ => matches!(k, Key::Step(..) | Key::Louder | Key::Quieter | Key::Tile(Do::Grow(_))),
+                _ => matches!(k, Key::Step(..) | Key::Same(_) | Key::Louder | Key::Quieter | Key::Tile(Do::Grow(_))),
             });
             return Answer { keep: true, post: [lost, more], ..Default::default() };
         }
@@ -286,6 +300,16 @@ impl Machine {
     }
     fn usual(&self, vk: u16, held: &dyn Fn(u16) -> bool) -> Option<Key> {
         let (take, win) = (&self.take, || held(LWIN) || held(RWIN));
+        // By its place on the keyboard and not by what is written on it. With Ctrl it is AltGr, which types a letter there.
+        if self.above && (self.tabbing || self.peers) && take.tab && held(ALT) && !held(CTRL) && !win() {
+            let on = if held(SHIFT) { -1 } else { 1 };
+            return Some(match self.tabbing {
+                // In the switcher it goes the other way than Tab.
+                true if on > 0 => Key::Back,
+                true => Key::Next,
+                false => Key::Same(on),
+            });
+        }
         if self.tabbing {
             match VIRTUAL_KEY(vk) {
                 VK_TAB => {}
@@ -295,6 +319,8 @@ impl Machine {
                 VK_DOWN => return Some(Key::Step(0, 1)),
                 VK_ESCAPE => return Some(Key::Cancel),
                 VK_DELETE | VK_W => return Some(Key::Close),
+                VK_Q => return Some(Key::Quit),
+                VK_M => return Some(Key::Small),
                 _ => {}
             }
         }
@@ -343,6 +369,7 @@ impl Machine {
                 }));
             }
             VK_S | VK_Q => Key::Search,
+            VK_D => Key::Desktop,
             VK_A => Key::Quick,
             VK_N => Key::News,
             VK_X => Key::Menu,
@@ -441,6 +468,21 @@ fn key_of(found: i16) -> (u16, bool) {
 fn layout_slash() -> (u16, bool) {
     unsafe { key_of(VkKeyScanExW(u16::from(b'/'), GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)))) }
 }
+/// Written by whoever looks at the windows, and read by the hook without waiting for anybody.
+static PEERS: AtomicBool = AtomicBool::new(false);
+/// Whether the app in front has two windows or more on this desktop.
+pub fn peers(there: bool) {
+    PEERS.store(there, Relaxed);
+}
+/// The key above Tab, by where it is on the keyboard.
+const ABOVE_TAB: u32 = 0x29;
+/// Japanese keyboards switch the way of writing with Alt and that key, so there it stays Windows' own.
+fn japanese(layout: usize) -> bool {
+    layout & 0x3FF == 0x11
+}
+fn layout_in_front() -> usize {
+    unsafe { GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)).0 as usize }
+}
 /// Windows has an opinion about that for its own notifications. Asked only when there is something to take.
 fn game() -> bool {
     unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
@@ -463,7 +505,9 @@ fn answer(k: &KBDLLHOOKSTRUCT) -> bool {
     let slash = (matches!(k.vkCode as u16, LWIN | RWIN) && !k.flags.contains(LLKHF_UP)).then(layout_slash);
     let arrow = matches!(VIRTUAL_KEY(k.vkCode as u16), VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) && !k.flags.contains(LLKHF_UP);
     let loose = (arrow && (held(LWIN) || held(RWIN))).then(crate::tiles::loose);
+    let above = k.scanCode == ABOVE_TAB && !k.flags.contains(LLKHF_EXTENDED) && !k.flags.contains(LLKHF_UP) && held(ALT) && !japanese(layout_in_front());
     let Some((a, post)) = live(|l| {
+        (l.machine.above, l.machine.peers) = (above, PEERS.load(Relaxed));
         l.machine.slash = slash.unwrap_or(l.machine.slash);
         l.machine.loose = loose.unwrap_or(l.machine.loose);
         let a = l.machine.stroke(k.vkCode as u16 & 0xFF, k.flags.contains(LLKHF_UP), k.time, &held, &game);
@@ -633,6 +677,7 @@ fn still_to_let_go(sent: usize, of: usize) -> Option<usize> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) mod tests {
     use super::*;
     use std::collections::BTreeSet;
@@ -663,6 +708,11 @@ pub(crate) mod tests {
     impl Desk {
         pub fn new(take: Take) -> Desk {
             Desk { machine: Machine { take, ..Default::default() }, ..Default::default() }
+        }
+        /// Say that the strokes to come are those of the key above Tab, as the hook knows from where it is, and that the app in front
+        /// has more than one window.
+        pub fn above_tab(&mut self, on: bool) {
+            (self.machine.above, self.machine.peers) = (on, on);
         }
         fn held(down: &BTreeSet<u16>, vk: u16) -> bool {
             let any = |a: u16, b: u16| down.contains(&a) || down.contains(&b);
@@ -732,6 +782,21 @@ pub(crate) mod tests {
         assert!(d.down.is_empty());
     }
 
+    #[test]
+    fn changed_keys_leave_the_new_window_actions_and_the_wheel_working() {
+        let changes = bindings::read("quick = 'Win+Alt+K'").unwrap();
+        let mut d = Desk::new(Take { changes, ..ALL });
+        assert_eq!(d.keys(&[W, 0x44, -0x44, -W]), [Key::Desktop]);
+        d.above_tab(true);
+        assert_eq!(d.keys(&[A, 0xC0, 0xC0, -0xC0, -A]), [Key::Same(1), Key::Same(1)]);
+        d.above_tab(false);
+        assert_eq!(d.keys(&[A, T, -T]), [Key::Next]);
+        let a = d.machine.scroll(-120, d.now, &|k| Desk::held(&d.down, k));
+        assert!(a.keep);
+        assert_eq!(a.post, [None, Some(Key::Step(1, 0))]);
+        assert_eq!(d.keys(&[0x51, -0x51, 0x4D, -0x4D, -A]), [Key::Quit, Key::Small, Key::Choose]);
+        assert!(d.down.is_empty());
+    }
     #[test]
     fn win_alone_is_ours_and_with_others_it_is_not() {
         let mut d = Desk::new(ALL);
@@ -874,6 +939,53 @@ pub(crate) mod tests {
         assert_eq!(d.machine.scroll(-120, last + WHEEL_MS + 1, &|_| true).post, [None, Some(Key::Step(1, 0))]);
     }
     #[test]
+    fn alt_and_the_key_above_tab_go_through_the_windows_of_an_app() {
+        const GRAVE: i32 = 0xC0;
+        let mut d = Desk::new(ALL);
+        d.above_tab(true);
+        // Held it goes on, and the menu bar stays where it is.
+        assert_eq!(d.keys(&[A, GRAVE, GRAVE, -GRAVE, -A]), [Key::Same(1), Key::Same(1)]);
+        assert_eq!(d.keys(&[A, SH, GRAVE, -GRAVE, -SH, -A]), [Key::Same(-1)]);
+        assert_eq!((d.opened.as_slice(), d.down.len()), (&[][..], 0));
+        // Without Alt it is typed, with AltGr it types another sign, and with Win it is Windows' own.
+        assert_eq!(d.keys(&[GRAVE, -GRAVE, C, RALT as i32, GRAVE, -GRAVE, -(RALT as i32), -C, W, A, GRAVE, -GRAVE, -A, -W]), []);
+        // A game keeps it.
+        d.game = true;
+        assert_eq!(d.keys(&[A, GRAVE, -GRAVE, -A]), []);
+        d.game = false;
+        // In the switcher it goes the other way than Tab.
+        d.above_tab(false);
+        d.keys(&[A, T, -T]);
+        d.above_tab(true);
+        assert_eq!(d.keys(&[GRAVE, -GRAVE, SH, GRAVE, -GRAVE, -SH]), [Key::Back, Key::Next]);
+        d.above_tab(false);
+        assert_eq!(d.keys(&[-A]), [Key::Choose]);
+        // Where the app in front has one window only, the key is the program's own: some have a use for it. In the switcher it is ours
+        // all the same.
+        d.above_tab(true);
+        d.machine.peers = false;
+        assert_eq!(d.keys(&[A, GRAVE, -GRAVE, -A]), []);
+        d.above_tab(false);
+        d.keys(&[A, T, -T]);
+        d.machine.above = true;
+        assert_eq!(d.keys(&[GRAVE, -GRAVE]), [Key::Back]);
+        d.above_tab(false);
+        d.keys(&[-A]);
+        // Whatever sign is on it: it is the place on the keyboard, and Japanese keyboards keep it.
+        assert!(japanese(0x0411_0411) && japanese(0x0409_0411) && !japanese(0x0407_0407) && !japanese(0x0411_0409));
+        assert_eq!(Desk::new(Take { tab: false, ..ALL }).keys(&[A, GRAVE, -GRAVE, -A]), []);
+    }
+    #[test]
+    fn q_and_m_are_for_the_switcher() {
+        let mut d = Desk::new(ALL);
+        let (q, m) = (i32::from(VK_Q.0), i32::from(VK_M.0));
+        assert_eq!(d.keys(&[A, T, -T, q, -q, m, -m, -A]), [Key::Next, Key::Quit, Key::Small, Key::Choose]);
+        // A game leaves the switcher all of its keys, and outside it they are letters.
+        d.game = true;
+        assert_eq!(d.keys(&[A, T, -T, q, -q, m, -m, -A, q, -q, A, m, -m, -A]), [Key::Next, Key::Quit, Key::Small, Key::Choose]);
+        assert!(d.down.is_empty());
+    }
+    #[test]
     fn win_and_tab_show_all_desktops() {
         let mut d = Desk::new(Take { overview: true, ..ALL });
         // Held, it is still once; and the Start menu stays where it is.
@@ -890,6 +1002,10 @@ pub(crate) mod tests {
         assert_eq!(d.keys(&[W, x, x, -x, -W]), [Key::Menu]);
         assert_eq!(d.keys(&[W, SH, two, -two, -SH, -W]), [Key::More(1)]);
         assert_eq!((d.opened.as_slice(), d.down.len()), (&[][..], 0));
+        let d_key = VK_D.0 as i32;
+        assert_eq!(d.keys(&[W, d_key, d_key, -d_key, -W]), [Key::Desktop]);
+        // With Ctrl it makes a new desktop, which is Windows' own.
+        assert_eq!(d.keys(&[d_key, -d_key, W, C, d_key, -d_key, -C, -W]), []);
         // With more keys they are Windows' own, and X by itself is a letter.
         assert_eq!(d.keys(&[x, -x, W, SH, x, -x, -SH, -W, W, C, x, -x, -C, -W, W, C, SH, two, -two, -SH, -C, -W]), []);
     }

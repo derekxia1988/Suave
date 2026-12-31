@@ -122,7 +122,7 @@ pub(super) fn heads() -> Vec<Do> {
                 s.add_task(&format!("here {i}"));
                 if i % 4 == 3 {
                     let k = s.planner.list.tasks.iter().find(|t| t.text == format!("here {}", i - 2)).map(|t| t.key).unwrap_or(0);
-                    s.planner.list.remove(k);
+                    s.planner.list.take(|t| t.key == k);
                     s.list_changed();
                 }
                 std::thread::sleep(Duration::from_millis(7));
@@ -173,6 +173,25 @@ pub(super) fn heads() -> Vec<Do> {
         Wait(900),
         Check("a key for that screen opens it there, and not here", |s| s.open.is_none() && beside(s, |b| b.open) == Some(Some(Panel::Quick))),
         Now(|s| there(|b| b.show(None))(s)),
+        // A notification that somebody watches coming in on one screen is unread on none.
+        Now(|s| there(|b| b.quick(Page::News))(s)),
+        Wait(600),
+        Now(|s| {
+            let t = crate::os::toast::Toast { id: 9001, app: "Mail".into(), source: "a mail".into(), title: "Ana".into(), body: "Lunch?".into(), icon: None, at: crate::os::now() };
+            s.on_toast(crate::os::toast::Event::New(t));
+        }),
+        Wait(600),
+        Check("seen coming in there, it is unread here as well as there", |s| s.whole.unseen == 0 && beside(s, |b| b.whole.unseen) == Some(0)),
+        Now(|s| there(|b| b.newer_click())(s)),
+        Wait(500),
+        Check("the other screen's button for a newer version is pressed by the main one, and both show it", |s| {
+            s.newer.step == crate::newer::Step::Looking && alike!(s, |b| b.newer.step.clone())
+        }),
+        Now(|s| s.on_newer(crate::newer::Step::Newest, false)),
+        Wait(500),
+        Check("and what comes of it", |s| alike!(s, |b| b.newer.step.clone())),
+        Now(|s| there(|b| b.show(None))(s)),
+        Wait(400),
         Now(|s| {
             there(|b| _ = b.add_task("four, on the way out"))(s);
             s.set(Opt::Screens, 1);

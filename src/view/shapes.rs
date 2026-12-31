@@ -162,6 +162,7 @@ impl Shell {
             }
         }
         let out = lift + 13.0 + self.dock_air();
+        self.dock_line(out, placed);
         for (s, (c, size)) in self.slots.clone().iter().zip(self.dock_places()) {
             self.picture(&s.id, placed(side.rect(screen, c - size / 2.0, size, out, size)));
         }
@@ -175,6 +176,7 @@ impl Shell {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]

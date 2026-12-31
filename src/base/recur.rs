@@ -159,8 +159,8 @@ fn period(rule: &Rule, start: Date, k: i64, out: &mut Vec<i64>) -> Option<i64> {
             let first = Date { y, m: 1, d: 1 };
             if rule.bymonth.is_empty() && rule.bymonthday.is_empty() && !rule.byday.is_empty() {
                 // "The 20th Monday of the year."
-                let long = Date { y: y + 1, m: 1, d: 1 }.number() - first.number() + i64::from(y == 9999) * 365;
-                nth_of(rule, first.number(), long.clamp(365, 366), out);
+                let long = if month_length(y, 2) == 29 { 366 } else { 365 };
+                nth_of(rule, first.number(), long, out);
             } else {
                 let own = [start.m];
                 let months: &[u8] = if !rule.bymonth.is_empty() {
@@ -179,6 +179,19 @@ fn period(rule: &Rule, start: Date, k: i64, out: &mut Vec<i64>) -> Option<i64> {
             Some(first.number())
         }
     }
+}
+
+/// Is the day one of those named by weekday? A number ("the last Friday") counts within its month, and within the year for a
+/// yearly rule that names no month.
+fn byday_holds(rule: &Rule, y: i32, m: u8, n: i64) -> bool {
+    let (first, last) = if rule.freq == Freq::Yearly && rule.bymonth.is_empty() {
+        (Date { y, m: 1, d: 1 }.number(), Date { y, m: 12, d: 31 }.number())
+    } else {
+        (Date { y, m, d: 1 }.number(), Date { y, m, d: month_length(y, m) }.number())
+    };
+    let (from_start, from_end) = ((n - first) / 7 + 1, -((last - n) / 7 + 1));
+    let weekday = Date::numbered(n).weekday();
+    rule.byday.iter().any(|&(ord, day)| usize::from(day) == weekday && (ord == 0 || i64::from(ord) == from_start || i64::from(ord) == from_end))
 }
 
 /// Of the days from `first` on, `long` of them, those named by weekday: all of them, or the nth from either end.
@@ -207,7 +220,7 @@ fn month_days(rule: &Rule, start: Date, y: i32, m: u8, out: &mut Vec<i64>) {
             let d = if d >= 0 { i16::from(d) } else { i16::from(long) + 1 + i16::from(d) };
             if has(d) {
                 let n = first + i64::from(d) - 1;
-                if rule.byday.is_empty() || rule.byday.iter().any(|b| usize::from(b.1) == Date::numbered(n).weekday()) {
+                if rule.byday.is_empty() || byday_holds(rule, y, m, n) {
                     out.push(n);
                 }
             }
@@ -223,6 +236,7 @@ fn month_days(rule: &Rule, start: Date, y: i32, m: u8, out: &mut Vec<i64>) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     fn d(y: i32, m: u8, d: u8) -> Date {
@@ -297,6 +311,25 @@ mod tests {
         assert_eq!(all(&r, d(2027, 1, 1), d(2027, 1, 1), d(2028, 2, 1)), ["2027-01-01", "2027-07-01", "2028-01-01"]);
         let r = rule(Freq::Yearly, |r| r.byday = vec![(20, 0)]);
         assert_eq!(all(&r, d(1997, 5, 19), d(1998, 1, 1), d(1999, 12, 31)), ["1998-05-18", "1999-05-17"]);
+    }
+    #[test]
+    fn a_numbered_weekday_beside_a_day_of_the_month_holds_both() {
+        // The last Friday of the month, if it is the 23rd or the 30th: in May 2025 the 23rd is the fourth.
+        let r = rule(Freq::Monthly, |r| (r.bymonthday, r.byday) = (vec![23, 30], vec![(-1, 4)]));
+        assert_eq!(all(&r, d(2025, 5, 1), d(2025, 5, 2), d(2025, 5, 31)), ["2025-05-30"]);
+        let r = rule(Freq::Monthly, |r| (r.bymonthday, r.byday) = (vec![23, 30], vec![(4, 4)]));
+        assert_eq!(all(&r, d(2025, 5, 1), d(2025, 5, 2), d(2025, 5, 31)), ["2025-05-23"]);
+        // In a year without a month named, the number counts through the year: only January holds the first Monday of it.
+        let r = rule(Freq::Yearly, |r| (r.bymonthday, r.byday) = (vec![1, 2, 3, 4, 5, 6, 7], vec![(1, 0)]));
+        assert_eq!(all(&r, d(2027, 1, 4), d(2028, 1, 1), d(2028, 12, 31)), ["2028-01-03"]);
+        // With a month named it counts within that month.
+        let r = rule(Freq::Yearly, |r| (r.bymonth, r.bymonthday, r.byday) = (vec![3], vec![1, 8], vec![(2, 0)]));
+        assert_eq!(all(&r, d(2027, 3, 8), d(2028, 1, 1), d(2032, 12, 31)), ["2032-03-08"]);
+    }
+    #[test]
+    fn the_last_year_there_is_is_no_leap_year() {
+        let r = rule(Freq::Yearly, |r| r.byday = vec![(-1, 5)]);
+        assert_eq!(all(&r, d(9999, 1, 1), d(9999, 1, 2), d(9999, 12, 31)), ["9999-12-25"]);
     }
     #[test]
     fn a_rule_that_never_falls_ends_all_the_same() {

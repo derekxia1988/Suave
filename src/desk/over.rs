@@ -9,6 +9,7 @@ struct Item {
     h: isize,
     at: RECT,
     active: bool,
+    beads: isize,
     visual: IDCompositionVisual2,
     /// Keeps the pictures coming.
     _live: Vec<Live>,
@@ -47,6 +48,8 @@ pub struct Look<'a> {
     pub camera: (f32, f32, f32),
     /// The miniatures in the world.
     pub cells: &'a [Rect],
+    /// Windows that are seen somewhere else on their desktop than they are, in pixels of that screen.
+    pub moved: &'a [(isize, Rect)],
     /// Their corners, as they are seen.
     pub round: f32,
     /// The window that is dragged, in the world.
@@ -132,7 +135,7 @@ impl Stage {
     fn picture(&self, w: &Seen) -> Result<Item> {
         let mut live = vec![];
         let visual = self.kit.card(w, (self.area.left, self.area.top), &mut live)?;
-        Ok(Item { h: w.h, at: w.at, active: w.active, visual, _live: live })
+        Ok(Item { h: w.h, at: w.at, active: w.active, beads: w.beads, visual, _live: live })
     }
     fn wallpaper(&self) -> Option<Item> {
         self.picture(&self.kit.backdrop(&self.area).ok()?).ok()
@@ -160,7 +163,7 @@ impl Stage {
                 self.cards[i].paper = self.wallpaper();
             }
             for w in windows.iter().filter(|w| w.desk.is_none_or(|d| d == i)) {
-                let kept = spare.iter().position(|s| s.h == w.h && s.at == w.at && s.active == w.active).map(|k| spare.swap_remove(k));
+                let kept = spare.iter().position(|s| s.h == w.h && s.at == w.at && s.active == w.active && s.beads == w.beads).map(|k| spare.swap_remove(k));
                 // A window that has just been closed is no reason to give up.
                 let Some(item) = kept.or_else(|| self.picture(w).ok()) else {
                     blind.push(w.h);
@@ -170,6 +173,7 @@ impl Stage {
                     unsafe {
                         item.visual.SetOffsetX2(0.0)?;
                         item.visual.SetOffsetY2(0.0)?;
+                        item.visual.SetTransform2(&scaled(1.0, 0.0, 0.0))?;
                         self.lift.AddVisual(&item.visual, false, None)?;
                     }
                     self.held = Some(item);
@@ -202,6 +206,14 @@ impl Stage {
                 // Exactly as tall as the screen made small, which may be a part of a pixel more than the box: close up, that part is
                 // large enough to be seen.
                 round_off(&c.clip, r.w, r.w / wide * tall, look.round / s.max(0.01))?;
+                for item in &c.items {
+                    let at = look.moved.iter().find(|m| m.0 == item.h).map(|m| m.1);
+                    let own = ((item.at.left - self.area.left) as f32, (item.at.top - self.area.top) as f32);
+                    let (x, y, k) = at.map_or((own.0, own.1, 1.0), |r| (r.x, r.y, r.w / (item.at.right - item.at.left).max(1) as f32));
+                    item.visual.SetTransform2(&scaled(k, 0.0, 0.0))?;
+                    item.visual.SetOffsetX2(x)?;
+                    item.visual.SetOffsetY2(y)?;
+                }
             }
             if let (Some(item), Some(r)) = (&self.held, look.lift) {
                 let k = r.w / (item.at.right - item.at.left).max(1) as f32;
@@ -220,7 +232,8 @@ impl Drop for Stage {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+#[cfg_attr(coverage_nightly, coverage(off))]
+pub(crate) mod tests {
     use super::*;
     use crate::base::rect::rect;
     use windows::Win32::Graphics::Direct3D::*;
@@ -315,6 +328,7 @@ pub(super) mod tests {
             shade: true,
             through: false,
             active: false,
+            beads: 0,
         };
         let mut windows = [seen(one, Some(0), 40, 40, 240, 160), seen(two, Some(1), 300, 160, 240, 160), seen(all, None, 520, 20, 80, 60)];
         let grey = Colour { r: 0.2, g: 0.2, b: 0.2, a: 1.0 };
@@ -336,7 +350,7 @@ pub(super) mod tests {
         }
         // Two miniatures of half the size side by side.
         let cells = [rect(0.0, 90.0, 320.0, 180.0), rect(320.0, 90.0, 320.0, 180.0)];
-        let mut look = Look { camera: (1.0, 0.0, 0.0), cells: &cells, round: 0.0, lift: None, alpha: 1.0 };
+        let mut look = Look { camera: (1.0, 0.0, 0.0), cells: &cells, moved: &[], round: 0.0, lift: None, alpha: 1.0 };
         stage.put(&look).unwrap();
         stage.show(0);
         pump(200);

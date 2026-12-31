@@ -10,7 +10,8 @@ By itself it sends nothing anywhere.
 | You press *Look for a new version*, run `suave.exe --update`, or have turned on *once a day* (it is off) | GitHub | Your internet address and the version of Suave, as with any download |
 | You paste the install line | GitHub | The same |
 | You have added a calendar by its address | The server of that address, by https, at most once an hour while you are there | Your internet address, the address itself, and that you use Suave and which version (also any server it sends on to). Your own events are never sent |
-| You have put the weather into the bar and chosen a town (it is off) | open-meteo.com, by https, every half hour while you are there and the bar can be seen | Your internet address, where the town is to a tenth of a degree (some ten kilometres), and that you use Suave and which version. The name of the town is looked up inside Suave and not sent |
+| You have put the weather into the bar and chosen a town (it is off) | open-meteo.com, by https, every half hour while you are there and the bar can be seen | Your internet address, where the town is to a tenth of a degree (some ten kilometres), and that you use Suave and which version. Some 350 towns are known inside Suave, and the name of one of them is not sent |
+| You look up a town that is not among those, by pressing *Look up* or <kbd>Enter</kbd> | geocoding-api.open-meteo.com, by https, up to three times for one press | Your internet address, the words you typed, and that you use Suave and which version. Nothing goes out while you type |
 | You choose to search the web, or open an address | Your browser opens it | What your browser shows them. Suave itself asks nobody while you type |
 
 That is all. The network page in quick settings talks to Windows, not to the
@@ -28,6 +29,7 @@ Suave keeps a few small files in `%LOCALAPPDATA%\Suave`, among them:
   whoever has it can read that calendar, so Suave never shows it whole; beside it
   lies a copy of what each of them said last
 - `night.txt`: whether the night light is on, how warm it is, and how your screens were before
+- `version`: which version ran here last, so that what is new is said once after an update
 - `falls.txt`: when Suave has ended unexpectedly, and what is known of why. Written
   so that a fault can be found; you may add it to a report yourself
 - small links to things you have dragged into the dock
@@ -54,6 +56,8 @@ following is written to a file or sent anywhere, except where it says so.
 - **Windows.** Titles, icons and small live pictures of your windows, for the
   dock, the switcher and the overview.
 - **Notifications.** Only if you allow it in Windows. They are shown and listed.
+- **What you copied.** Only when you open the clipboard history in the search: the list Windows keeps is asked for, shown, and
+  forgotten when the search closes.
 - **Files.** The search asks the index Windows keeps anyway. The menu of the
   dock shows the files an app has opened lately, as the taskbar does.
 - **Who uses the microphone or the camera.** Windows keeps that list for its own

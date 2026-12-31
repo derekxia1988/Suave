@@ -197,6 +197,7 @@ fn read(data: &IDataObject) -> Vec<Thing> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::super::id;
     use super::*;

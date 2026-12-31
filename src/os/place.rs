@@ -90,7 +90,7 @@ pub fn answers(h: HWND) -> bool {
     unsafe { !IsHungAppWindow(h).as_bool() && SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 100, None).0 != 0 }
 }
 /// Of a program with more rights than we have nothing can be moved.
-fn reach(h: HWND) -> bool {
+pub fn reach(h: HWND) -> bool {
     const TRY: PCWSTR = w!("Suave.Reach");
     marked(h).0 != 0 || unsafe { SetPropW(h, TRY, Some(HANDLE(1 as _))).map(|_| _ = RemovePropW(h, TRY)) }.is_ok()
 }
@@ -187,6 +187,13 @@ fn put_back(large: bool, small: bool, zoomed: bool, visible: bool, restores: boo
 }
 /// Back to where it was before we came.
 pub fn back(h: HWND) {
+    lay_back(h, true);
+}
+/// The same for one that has no room among the others: maximised it would lie over all of them.
+pub fn aside(h: HWND) {
+    lay_back(h, false);
+}
+fn lay_back(h: HWND, may_fill: bool) {
     let (who, how) = marked(h);
     // A film that fills the screen is left in peace. Its note stays, for the next one who cleans up.
     if who == 0 || super::window::fullscreen(super::id(h)).is_some() {
@@ -194,7 +201,7 @@ pub fn back(h: HWND) {
     }
     unsafe {
         let was = on_a_screen(unpack(GetPropW(h, WAS).0 as usize as u64));
-        let large = how & LARGE != 0;
+        let large = may_fill && how & LARGE != 0;
         if MonitorFromRect(&corners(was), MONITOR_DEFAULTTONEAREST) != MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) {
             // Somebody has taken it to another screen, and there it stays.
             if large && !IsIconic(h).as_bool() && IsWindowVisible(h).as_bool() {
@@ -204,8 +211,26 @@ pub fn back(h: HWND) {
             let _ = RemovePropW(h, MARK);
             return;
         }
-        let (small, zoomed, visible) = (IsIconic(h).as_bool(), IsZoomed(h).as_bool(), IsWindowVisible(h).as_bool());
+        let (iconic, zoomed, visible) = (IsIconic(h).as_bool(), IsZoomed(h).as_bool(), IsWindowVisible(h).as_bool());
+        // One that has been asked up after showing the desktop is not minimised any more, whatever it still looks like: said to it that it
+        // is, it would go down again with nobody to bring it back.
+        let coming = iconic && super::away::coming(super::id(h));
+        let small = iconic && !coming;
         if was.w > 0 && was.h > 0 {
+            if coming {
+                let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                if GetWindowPlacement(h, &mut p).is_ok() {
+                    let (x, y) = corner(was);
+                    p.rcNormalPosition = RECT { left: was.x - x, top: was.y - y, right: was.x - x + was.w, bottom: was.y - y + was.h };
+                    let large = large || p.flags.contains(WPF_RESTORETOMAXIMIZED);
+                    p.showCmd = if large { SW_SHOWMAXIMIZED } else { SW_SHOWNOACTIVATE }.0 as u32;
+                    p.flags = WPF_ASYNCWINDOWPLACEMENT;
+                    let _ = SetWindowPlacement(h, &p);
+                }
+                let _ = RemovePropW(h, WAS);
+                let _ = RemovePropW(h, MARK);
+                return;
+            }
             match put_back(large, small, zoomed, visible, false) {
                 Return::Later { .. } => {
                     let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
@@ -253,6 +278,8 @@ fn adopt_among(all: Vec<HWND>) {
 /// Put back whatever a Suave that is gone has moved, and with `ours` what this one has.
 pub fn sweep(ours: bool) {
     sweep_among(every(), ours);
+    // And what it has put down to show the desktop comes up.
+    super::away::sweep(false);
 }
 fn sweep_among(all: Vec<HWND>, ours: bool) {
     // From the lowest up, so that the one in front stays there.
@@ -267,6 +294,7 @@ fn left_among(all: Vec<HWND>) -> bool {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     #[test]

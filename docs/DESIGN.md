@@ -118,8 +118,9 @@ waits for it together with its messages, so that no thread and no timer is added
 another window comes to the front, when the shell is told of another layout, and after the keyboard hook has seen Win+Space,
 Alt+Shift or Ctrl+Shift go by.
 
-The weather is the one thing besides calendars that is asked of the internet (`os/feeds.rs`), and only of one host. The town is looked up in
-`base/towns.rs`, so its name is never sent.
+The weather is the one thing besides calendars that is asked of the internet (`os/feeds.rs`), and only of one service. The larger towns are
+known in `base/towns.rs`, so their names are never sent. Any other is asked for by name at the same service (`base/places.rs`), only when somebody
+presses for it. Such a town is kept with where it is, so that it is looked up once.
 
 Nobody says by itself how busy a graphics card or a drive is. That is asked of the performance counters of Windows, by a thread that
 lives only while the page is open (`os/vitals.rs`); so do the batteries, each by its driver (`os/power.rs`).

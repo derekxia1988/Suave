@@ -39,7 +39,7 @@ pub const SUAVE: &[Group] = &[
             ("Win N", "Notifications"),
             ("Win X", "The menu of the bar"),
             ("Win /", "This list"),
-            ("Esc", "Close what is open"),
+            ("Esc", "Empty a field, or close"),
         ],
     ),
     everywhere(
@@ -49,6 +49,7 @@ pub const SUAVE: &[Group] = &[
             ("Win Shift 1-9", "One more window of it"),
             ("Win Ctrl LeftRight", "The desktop beside this one"),
             ("Win Tab", "All desktops at once"),
+            ("Win D", "Show the desktop, and back"),
             ("Win T", "Windows tile, or stand freely"),
         ],
     ),
@@ -68,6 +69,7 @@ pub const SUAVE: &[Group] = &[
         &[
             ("Arrows", "Choose a desktop"),
             ("Wheel", "Choose a desktop too"),
+            ("1-9", "Go to that desktop"),
             ("Tab | Shift Tab", "Choose a window on it"),
             ("Enter | Click", "Go there"),
             ("Del | MiddleClick", "Close that window"),
@@ -75,8 +77,17 @@ pub const SUAVE: &[Group] = &[
             ("Esc | RightClick", "Go back"),
         ],
     ),
-    everywhere("Switching windows", &[("Alt Tab", "Choose the next window"), ("Alt Shift Tab", "Choose the one before")]),
-    within(CHOOSING, &[("LeftRight | Wheel", "Cycle through windows"), ("Del | W", "Close that window"), ("Esc", "Change nothing"), ("Alt", "Let go to switch to it")]),
+    everywhere("Switching windows", &[("Alt Tab", "Choose the next window"), ("Alt Shift Tab", "Choose the one before"), ("Alt `", "Next window of this app")]),
+    within(
+        CHOOSING,
+        &[
+            ("LeftRight | Wheel", "Cycle through windows"),
+            ("Del | W", "Close that window"),
+            ("Q | M", "Quit the app, or minimise"),
+            ("Esc", "Change nothing"),
+            ("Alt", "Let go to switch to it"),
+        ],
+    ),
     everywhere("Volume keys", &[("VolUp | VolDown", "Louder, quieter"), ("Mute", "Sound off and on")]),
     within(
         "With the mouse",
@@ -99,12 +110,14 @@ pub const SUAVE: &[Group] = &[
             ("Arrows", "Choose an answer"),
             ("Tab | Shift Tab", "Next, previous"),
             ("Enter", "Open it"),
+            ("Space", "Quick Look, on a chosen file"),
             ("Ctrl LeftRight", "A word at a time"),
             ("Shift LeftRight", "Mark text"),
             ("Ctrl Back", "Delete a word"),
             ("Ctrl A", "Mark everything"),
-            ("Ctrl C", "Copy"),
+            ("Ctrl C | Ctrl X", "Copy, or cut"),
             ("Ctrl V", "Paste"),
+            ("Ctrl H", "Clipboard history"),
         ],
     ),
     within("In the home panel", &[("Tab", "Month, to do or timer"), ("A-Z", "Type a task or an event"), ("Arrows | PageUpDown", "Choose a day")]),
@@ -137,7 +150,6 @@ pub const WINDOWS: &[Group] = &[
     everywhere(
         "All windows",
         &[
-            ("Win D", "Show the desktop, and back"),
             ("Win ,", "Peek at the desktop"),
             ("Win M", "Minimise all windows"),
             ("Win Shift M", "Bring them back"),
@@ -363,7 +375,7 @@ pub fn caps(token: &str) -> Option<([Cap<'_>; 4], usize)> {
         "Ctrl" | "Alt" | "Shift" | "Tab" | "Esc" | "Enter" | "Space" | "Del" | "Ins" | "Home" | "End" | "PgUp" | "PgDn" | "PrtScn" | "Pause" => one(Word(token)),
         "Copilot" | "Mute" | "Click" | "Wheel" | "Drag" | "Off" => one(Word(token)),
         "F1" | "F2" | "F3" | "F4" | "F5" | "F6" | "F7" | "F8" | "F9" | "F10" | "F11" | "F12" => one(Word(token)),
-        _ if token.len() == 1 && token.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b"/.,;".contains(&b)) => one(Word(token)),
+        _ if token.len() == 1 && token.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b"/.,;`".contains(&b)) => one(Word(token)),
         _ => None,
     }
 }
@@ -376,7 +388,18 @@ pub fn ways(keys: &str) -> impl Iterator<Item = std::str::Split<'_, char>> {
 /// What was typed, as the words that are looked for. "Win+S" is two of them.
 pub fn words(typed: &str) -> Vec<String> {
     let typed = typed.to_lowercase();
-    typed.split_whitespace().flat_map(|w| if w == "+" { vec![w] } else { w.split('+').filter(|p| !p.is_empty()).collect() }).map(str::to_owned).collect()
+    let all: Vec<&str> = typed.split_whitespace().collect();
+    // A "+" that stands between two words only joins them, as in "win + s"; anywhere else it is the key.
+    let joins = |i: usize| i > 0 && i + 1 < all.len();
+    all.iter()
+        .enumerate()
+        .flat_map(|(i, w)| match *w {
+            "+" if joins(i) => vec![],
+            "+" => vec![*w],
+            _ => w.split('+').filter(|p| !p.is_empty()).collect(),
+        })
+        .map(str::to_owned)
+        .collect()
 }
 /// Is this the key somebody means? A single letter has to be the whole name, more of them may be its beginning.
 pub fn meant(cap: Cap, word: &str) -> bool {
@@ -395,6 +418,8 @@ pub fn meant(cap: Cap, word: &str) -> bool {
         Cap::Word("PgDn") => &["pgdn", "page"],
         Cap::Word("+") => &["+", "plus"],
         Cap::Word("\u{2212}") => &["-", "minus"],
+        // Any one of the figures that the cap stands for.
+        Cap::Word("1 \u{2013} 9") => return matches!(word.as_bytes(), [b'1'..=b'9']) || word == "1-9",
         Cap::Word(w) => return w.eq_ignore_ascii_case(word) || word.len() > 1 && w.to_lowercase().starts_with(word),
     };
     names.iter().any(|n| *n == word || word.len() > 1 && n.starts_with(word))
@@ -481,6 +506,7 @@ pub fn columns(tall: &[f32], n: usize, gap: f32) -> (Vec<usize>, f32) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::os::keys::tests::{Desk, ALL};
@@ -538,6 +564,7 @@ mod tests {
             "Minus" => vec![0xBD],
             "." => vec![0xBE],
             "/" => vec![0xBF],
+            "`" => vec![0xC0],
             "Click" | "RightClick" | "MiddleClick" | "Drag" | "Wheel" => vec![],
             f if f.len() > 1 && f.starts_with('F') => vec![0x6F + f[1..].parse::<u16>().unwrap()],
             one if one.len() == 1 => vec![one.as_bytes()[0].into()],
@@ -560,6 +587,8 @@ mod tests {
                     hands.keys(&[0x12, 0x09, -0x09]);
                 }
                 let keys: Vec<i32> = chord.iter().copied().chain(chord.iter().rev().map(|k| -k)).collect();
+                // The hook knows this one by where it is on the keyboard.
+                hands.above_tab(chord.contains(&0xC0));
                 hands.keys(&keys)
             })
             .collect()
@@ -605,7 +634,8 @@ mod tests {
             Some(Key::News) => Key::Sheet,
             Some(Key::Sheet) => Key::Menu,
             Some(Key::Menu) => Key::Overview,
-            Some(Key::Overview) => Key::App(0),
+            Some(Key::Overview) => Key::Desktop,
+            Some(Key::Desktop) => Key::App(0),
             Some(Key::App(n)) if n < 8 => Key::App(n + 1),
             Some(Key::App(_)) => Key::More(0),
             Some(Key::More(n)) if n < 8 => Key::More(n + 1),
@@ -613,11 +643,14 @@ mod tests {
             Some(Key::Desk(-1)) => Key::Desk(1),
             Some(Key::Desk(_)) => Key::Next,
             Some(Key::Next) => Key::Back,
-            Some(Key::Back) => Key::Step(1, 0),
+            Some(Key::Back) => Key::Same(1),
+            Some(Key::Same(_)) => Key::Step(1, 0),
             Some(Key::Step(..)) => Key::Choose,
             Some(Key::Choose) => Key::Cancel,
             Some(Key::Cancel) => Key::Close,
-            Some(Key::Close) => Key::Louder,
+            Some(Key::Close) => Key::Quit,
+            Some(Key::Quit) => Key::Small,
+            Some(Key::Small) => Key::Louder,
             Some(Key::Louder) => Key::Quieter,
             Some(Key::Quieter) => Key::Mute,
             Some(Key::Mute) => Key::Tiling,
@@ -696,6 +729,9 @@ mod tests {
     fn typing_finds() {
         let find = |q: &str| -> Vec<Line> { found(&words(q), 0).iter().flat_map(|f| f.lines.clone()).collect() };
         assert_eq!(find("win+s")[0], ("Win S | Win Q", "Search too"));
+        assert_eq!(find("win + s"), find("win+s"));
+        assert!(find("win 1").iter().any(|l| l.0 == "Win 1-9") && find("win 9").iter().any(|l| l.0 == "Win 1-9"));
+        assert!(!find("win 0").iter().any(|l| l.0 == "Win 1-9"));
         assert!(find("win shift s").contains(&("Win Shift S", "Snip to the clipboard")));
         assert!(!find("win s").iter().any(|l| l.0 == "Win E"), "one letter is a key, not a part of a word");
         assert!(find("maximise").iter().any(|l| l.0 == "Win Up"));
@@ -714,7 +750,9 @@ mod tests {
         assert_eq!(marks("Snap to one side", &w("snap side")), [(0, 4), (12, 16)]);
         assert_eq!(marks("Close the window", &w("win window")), [(10, 16)]);
         assert_eq!(marks("Close the window", &w("e")), []);
-        assert_eq!(words("  Win + S "), ["win", "+", "s"]);
+        assert_eq!(words("  Win + S "), ["win", "s"]);
+        assert_eq!(words("ctrl + +"), ["ctrl", "+"]);
+        assert_eq!(words("+"), ["+"]);
         assert_eq!(words("ctrl++"), ["ctrl"]);
     }
     #[test]

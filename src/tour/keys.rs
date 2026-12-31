@@ -92,6 +92,15 @@ pub fn steps() -> Vec<Do> {
             s.planner_key(VK_BACK, false, false);
             some && more && s.planner.set == 25 * 60
         }),
+        Check("and the last one taken back leaves the length from before", |s| {
+            s.planner_key(VK_BACK, false, false);
+            s.planner_key(VK_BACK, false, false);
+            s.planner.set = 5 * 60;
+            s.planner_type('2');
+            let two = s.planner.set == 2 * 60;
+            s.planner_key(VK_BACK, false, false);
+            two && s.planner.set == 5 * 60
+        }),
         Check("the arrows change them", |s| {
             let was = s.planner.set;
             s.planner_key(VK_UP, false, false);

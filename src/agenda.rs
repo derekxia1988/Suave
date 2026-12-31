@@ -6,7 +6,7 @@
 //! read from calendars of others is let go when things come to rest.
 use crate::base::agenda::{self, Book, Happening};
 use crate::base::date::{clock, Date};
-use crate::base::field::{Field, To};
+use crate::base::field::{Did, Field, Take};
 use crate::base::ical::{self, Calendar};
 use crate::base::phrase::{self, Phrase, When};
 use crate::motion::Spring;
@@ -119,7 +119,10 @@ fn read_feeds(text: &str) -> (Vec<Feed>, Vec<String>) {
 }
 fn written_feeds(feeds: &[Feed], others: &[String]) -> String {
     let feeds = feeds.iter().map(|f| format!("{}\t{}\t{}\t{}", f.colour, if f.hidden { "hidden" } else { "shown" }, f.name.replace(['\t', '\n', '\r'], " "), f.source.kept()));
-    others.iter().cloned().chain(feeds).map(|line| line + "\n").collect()
+    // A line that was not taken because its calendar is there already, or because there are too many, goes behind those that
+    // were: written before them it would be taken in their place the next time, with its own name, colour and whether it is seen.
+    let (spare, first): (Vec<&String>, Vec<&String>) = others.iter().partition(|l| !read_feeds(l).0.is_empty());
+    first.into_iter().cloned().chain(feeds).chain(spare.into_iter().cloned()).map(|line| line + "\n").collect()
 }
 
 /// What was found on the disk.
@@ -309,7 +312,7 @@ pub struct Diary {
     pub next_due: Option<i64>,
     pub later: Vec<(i64, Happening)>,
     /// The one whose banner can be put off.
-    offered: Option<Happening>,
+    offered: Option<(String, Vec<Happening>)>,
     /// Our own notifications that wait in the list.
     pub unheard: Vec<Toast>,
     next_id: u32,
@@ -1030,8 +1033,8 @@ impl Shell {
         Toast { id: self.diary.next_id, app: "Calendar".into(), source: format!("{REMIND}{}", day.number()), title, body, icon: None, at: self.now }
     }
     fn say_reminders(&mut self, due: Vec<(i64, Happening)>, quiet: bool) {
-        // One that is on time is said by itself; what was missed is told once, together.
-        let fresh = due.len() == 1 && self.now - due[0].0 < 300;
+        // What is on time can be put off; what was missed is told once. More than one are told together either way.
+        let fresh = agenda::on_time(&due, self.now);
         let first = due[0].1.clone();
         if quiet {
             // Do not disturb: it waits in the list, without a banner and without a sound.
@@ -1043,7 +1046,7 @@ impl Shell {
             return;
         }
         // It is in the list as well, for who was not looking just then.
-        let toast = if fresh {
+        let toast = if fresh && due.len() == 1 {
             let body = self.about(&first);
             let t = self.own_toast(first.title.clone(), body, first.date);
             self.unheard(t.clone());
@@ -1059,7 +1062,7 @@ impl Shell {
             if due.len() > 3 {
                 said.push(format!("and {} more", due.len() - 3));
             }
-            let title = if due.len() == 1 { "Missed while you were away".into() } else { format!("{} reminders while you were away", due.len()) };
+            let title = agenda::reminders_title(due.len(), fresh);
             let t = self.own_toast(title, said.join(" \u{b7} "), first.date);
             self.unheard(t.clone());
             t
@@ -1067,7 +1070,7 @@ impl Shell {
         if self.prefs.chime && !self.discreet {
             os::sound::ding();
         }
-        self.diary.offered = fresh.then_some(first);
+        self.diary.offered = fresh.then(|| (toast.title.clone(), due.into_iter().map(|d| d.1).collect()));
         self.whole.now = Some((toast, Instant::now() + HANGS));
         self.settle();
         self.touch();
@@ -1083,8 +1086,9 @@ impl Shell {
     }
     /// "Later" on a reminder: once more in ten minutes.
     pub fn remind_later(&mut self) {
-        if let Some(h) = self.diary.offered.take() {
-            self.diary.later.push((self.now + LATER, h));
+        if let Some((_, all)) = self.diary.offered.take() {
+            let at = self.now + LATER;
+            self.diary.later.extend(all.into_iter().map(|h| (at, h)));
         }
         if let Some((t, _)) = self.whole.now.take() {
             self.put_away(&t);
@@ -1095,7 +1099,7 @@ impl Shell {
     }
     /// Can the banner that hangs be put off?
     pub fn can_put_off(&self, t: &Toast) -> bool {
-        t.source.starts_with(REMIND) && self.diary.offered.as_ref().is_some_and(|h| h.title == t.title)
+        t.source.starts_with(REMIND) && self.diary.offered.as_ref().is_some_and(|o| o.0 == t.title)
     }
     /// Time has passed.
     pub fn diary_tick(&mut self, now: Instant) {
@@ -1153,7 +1157,9 @@ impl Shell {
     }
     /// Things have come to rest: what was read from calendars of others goes, and the zones.
     pub fn diary_rest(&mut self) {
-        if self.open == Some(Panel::Home) || self.open == Some(Panel::Quick) && self.page == Page::Calendar {
+        // The search has its own use for the zones while a city is asked about.
+        let asked = self.open == Some(Panel::Start) && crate::base::verbs::city(&self.query.text).is_some();
+        if self.open == Some(Panel::Home) || self.open == Some(Panel::Quick) && self.page == Page::Calendar || asked {
             return;
         }
         let d = &mut self.diary;
@@ -1234,7 +1240,12 @@ impl Shell {
         let edited = self.diary.editing.and_then(|k| self.diary.book.get(k)).map(|e| e.date);
         let today = self.today();
         let base = edited.or(self.diary.chosen).unwrap_or(today);
-        When { base, today, now: (self.now.rem_euclid(86_400) / 60) as u16, month_first: self.prefs.dated == Dated::Us }
+        When { base, today, now: (self.now.rem_euclid(86_400) / 60) as u16, month_first: self.month_first }
+    }
+    /// The same from today, for what is typed outside the calendar.
+    pub fn when_today(&self) -> When {
+        let today = self.today();
+        When { base: today, today, now: (self.now.rem_euclid(86_400) / 60) as u16, month_first: self.month_first }
     }
     /// What has been understood of what is typed. A marked span stands for the days of a line that names none.
     pub fn understood(&self) -> Phrase {
@@ -1457,7 +1468,7 @@ impl Shell {
     /// What the search offers to add.
     pub fn event_words(&self, text: &str) -> String {
         let today = self.today();
-        let p = phrase::read(text, &When { base: today, today, now: (self.now.rem_euclid(86_400) / 60) as u16, month_first: self.prefs.dated == Dated::Us });
+        let p = phrase::read(text, &self.when_today());
         if p.title.is_empty() {
             return "Add an event: give it a name".into();
         }
@@ -1733,9 +1744,17 @@ impl Shell {
         if self.diary.level > 0 {
             return self.zoomed_key(k);
         }
-        // While something is typed the arrows are for the caret.
+        // While something is typed the arrows are for the caret. What copies and pastes is the field's at any time.
         let typing = !self.diary.field.is_empty();
-        let q = &mut self.diary.field;
+        if typing || ctrl && [VK_A, VK_C, VK_V, VK_X, VK_INSERT].contains(&k) || shift && k == VK_INSERT {
+            if let Some(did) = self.diary.field.key(k.0, ctrl, shift, Take::Line, &mut clip::Shared) {
+                if did == Did::Changed && !self.diary.field.is_empty() && self.diary.chosen.is_none() {
+                    let today = self.today();
+                    self.choose_day(today);
+                }
+                return self.touch();
+            }
+        }
         match k {
             VK_RETURN if typing => return self.add_typed(),
             VK_RETURN if self.diary.asked.is_some() => {
@@ -1743,29 +1762,6 @@ impl Shell {
                 return self.diary_act(&Id::ThisDay(key, start));
             }
             VK_RETURN if self.diary.chosen.is_none() => return self.step_day(0, false),
-            VK_LEFT if typing => q.go(if ctrl { To::WordLeft } else { To::Left }, shift),
-            VK_RIGHT if typing => q.go(if ctrl { To::WordRight } else { To::Right }, shift),
-            VK_HOME if typing => q.go(To::Start, shift),
-            VK_END if typing => q.go(To::End, shift),
-            VK_BACK | VK_DELETE if typing => q.delete(match (k, ctrl) {
-                (VK_BACK, false) => To::Left,
-                (VK_BACK, true) => To::WordLeft,
-                (_, false) => To::Right,
-                (_, true) => To::WordRight,
-            }),
-            VK_A if ctrl => q.all(),
-            VK_V if ctrl => {
-                if let Some(t) = clip::read() {
-                    q.insert(t.lines().next().unwrap_or_default());
-                }
-                if !self.diary.field.is_empty() && self.diary.chosen.is_none() {
-                    let today = self.today();
-                    self.choose_day(today);
-                }
-            }
-            VK_C if ctrl && !q.selected().is_empty() => {
-                clip::write(q.selected());
-            }
             VK_LEFT => return self.step_day(-1, shift),
             VK_RIGHT => return self.step_day(1, shift),
             VK_UP => return self.step_day(-7, shift),
@@ -1827,6 +1823,13 @@ impl Shell {
     /// A letter or a key for one of the fields of that page.
     pub fn calendar_field(&mut self, c: Option<char>, key: Option<(VIRTUAL_KEY, bool, bool)>) {
         let Some(typing) = self.diary.typing else { return };
+        if let Some((VK_RETURN, ..)) = key {
+            return match typing {
+                Typing::Town => self.town_enter(),
+                Typing::Address => self.diary_act(&Id::FeedField),
+                Typing::Zone => self.diary_act(&Id::ZonePick(0)),
+            };
+        }
         let q = match typing {
             Typing::Address => &mut self.diary.address,
             Typing::Zone => &mut self.diary.zone,
@@ -1835,36 +1838,8 @@ impl Shell {
         if let Some(c) = c.filter(|c| !c.is_control()) {
             q.insert(&c.to_string());
         }
-        match key {
-            Some((VK_RETURN, ..)) if typing == Typing::Town => return self.town_pick(0),
-            Some((VK_RETURN, ..)) => {
-                let id = if typing == Typing::Address { Id::FeedField } else { Id::ZonePick(0) };
-                return self.diary_act(&id);
-            }
-            Some((k @ (VK_LEFT | VK_RIGHT), ctrl, shift)) => q.go(
-                match (k, ctrl) {
-                    (VK_LEFT, false) => To::Left,
-                    (VK_LEFT, true) => To::WordLeft,
-                    (_, false) => To::Right,
-                    (_, true) => To::WordRight,
-                },
-                shift,
-            ),
-            Some((VK_HOME, _, shift)) => q.go(To::Start, shift),
-            Some((VK_END, _, shift)) => q.go(To::End, shift),
-            Some((k @ (VK_BACK | VK_DELETE), ctrl, _)) => q.delete(match (k, ctrl) {
-                (VK_BACK, false) => To::Left,
-                (VK_BACK, true) => To::WordLeft,
-                (_, false) => To::Right,
-                (_, true) => To::WordRight,
-            }),
-            Some((VK_A, true, _)) => q.all(),
-            Some((VK_V, true, _)) => {
-                if let Some(t) = clip::read() {
-                    q.insert(t.trim());
-                }
-            }
-            _ => {}
+        if let Some((k, ctrl, shift)) = key {
+            q.key(k.0, ctrl, shift, Take::Trimmed, &mut clip::Shared);
         }
         self.diary.said = None;
         self.settle();
@@ -1884,6 +1859,16 @@ impl Shell {
             self.add_feed(&p);
         }
         self.quick(Page::Calendar);
+    }
+}
+
+/// Is "3/4" the fourth of March? By the date style of the bar where it says so, else by the order Windows writes dates in
+/// (its `iDate`: 0 month first, 1 day first, 2 year first, which has the month before the day as well).
+pub fn month_before_day(dated: Dated, order: Option<&str>) -> bool {
+    match dated {
+        Dated::Us => true,
+        Dated::Slash => false,
+        _ => order.is_some_and(|o| o != "1"),
     }
 }
 
@@ -1909,8 +1894,24 @@ impl Shell {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+    #[test]
+    fn which_of_day_and_month_is_written_first() {
+        // The style of the bar, the order of Windows; the month is first.
+        for (dated, order, month) in [
+            (Dated::Us, Some("1"), true),
+            (Dated::Slash, Some("0"), false),
+            (Dated::DayMonth, Some("0"), true),
+            (Dated::DayMonth, Some("1"), false),
+            (Dated::Month, Some("2"), true),
+            (Dated::Iso, Some("0"), true),
+            (Dated::Day, None, false),
+        ] {
+            assert_eq!(month_before_day(dated, order), month, "{dated:?} {order:?}");
+        }
+    }
     #[test]
     fn the_list_of_calendars_comes_back() {
         let text = "# mine\n3\thidden\tHolidays\thttps://calendar.example.org/private-SECRET/basic.ics\n1\tshown\t\tC:\\x\\team.ics\n";
@@ -1929,5 +1930,39 @@ mod tests {
         let file = cache_file(&feeds[0].source);
         assert!(!file.to_string_lossy().contains("SECRET") && !format!("{:?}", feeds[0]).contains("SECRET"));
         assert_ne!(cache_file(&feeds[0].source), cache_file(&feeds[1].source));
+    }
+    #[test]
+    fn a_line_that_is_not_taken_never_takes_the_place_of_one_that_was() {
+        let again = |text: &str| {
+            let (feeds, others) = read_feeds(text);
+            read_feeds(&written_feeds(&feeds, &others))
+        };
+        // The same calendar twice, as after a hand in the file: the first one counts, also after it has been written.
+        let twice = "# mine\n3\tshown\tTeam\thttps://a.example/x\n5\thidden\tOld\thttps://a.example/x\n";
+        let (feeds, others) = again(twice);
+        assert_eq!(feeds.iter().map(|f| (f.colour, f.hidden, f.called())).collect::<Vec<_>>(), [(3, false, "Team".to_string())]);
+        assert_eq!(others, ["# mine", "5\thidden\tOld\thttps://a.example/x"]);
+        // More than there is room for: the same ones are shown every time.
+        let many: String = (0..20).map(|n| format!("1\tshown\t\thttps://a.example/{n}\n")).collect();
+        let (feeds, rest) = again(&many);
+        assert_eq!(feeds.iter().map(|f| f.called()).collect::<Vec<_>>(), read_feeds(&many).0.iter().map(|f| f.called()).collect::<Vec<_>>());
+        assert_eq!(rest.len(), 20 - MOST_FEEDS);
+    }
+    #[test]
+    fn a_list_of_calendars_that_is_spoilt_loses_no_line() {
+        use crate::base::chaos::Dice;
+        let good = "1\tshown\tTeam\thttps://example.org/team.ics\n2\thidden\t\tC:\\Calendars\\holidays.ics\n# kept as it is\n";
+        let mut d = Dice::new(22);
+        for _ in 0..3000 {
+            let text = String::from_utf8_lossy(&d.spoilt(good.as_bytes())).into_owned();
+            let (feeds, others) = read_feeds(&text);
+            assert!(feeds.len() <= MOST_FEEDS && feeds.iter().all(|f| (1..=COLOURS).contains(&f.colour)));
+            // Every line is either a calendar or kept beside them, and stays so when it is written and read once more.
+            assert_eq!(feeds.len() + others.len(), text.trim_start_matches('\u{feff}').lines().count(), "{text:?}");
+            let written = written_feeds(&feeds, &others);
+            let (again, rest) = read_feeds(&written);
+            assert_eq!((again.len(), rest.len()), (feeds.len(), others.len()), "{text:?} was written as {written:?}");
+            assert_eq!(written_feeds(&again, &rest), written);
+        }
     }
 }

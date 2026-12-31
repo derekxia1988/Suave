@@ -1,6 +1,7 @@
 //! Where everything in the overview of all desktops goes, what is under a point, and what a move or a removed desktop does to the
 //! windows. No Windows in it. Lengths are in units, seen from the upper left corner of the screen.
 use crate::base::rect::{rect, Rect};
+use crate::motion::lerp;
 
 /// Beside the miniatures, above and below them.
 pub const AIR: f32 = 40.0;
@@ -24,6 +25,9 @@ pub struct Win {
     pub desk: Option<usize>,
     /// Where it is on the screen.
     pub at: Rect,
+    /// Where it rests while all desktops are seen, for one that is not seen where it is: it waits beside the screen on a ribbon, or
+    /// stands before those that do.
+    pub rest: Option<Rect>,
     /// Clicks go through it.
     pub through: bool,
     pub title: String,
@@ -34,6 +38,31 @@ impl Win {
     pub fn on(&self, desk: usize) -> bool {
         self.desk.is_none_or(|d| d == desk)
     }
+    pub fn rest(&self) -> Rect {
+        self.rest.unwrap_or(self.at)
+    }
+    /// Where it is seen while all desktops come out, from 0 where one is the screen to 1 where all of them are.
+    pub fn shown(&self, q: f32) -> Rect {
+        let (a, b) = (self.at, self.rest());
+        rect(lerp(a.x, b.x, q), lerp(a.y, b.y, q), lerp(a.w, b.w, q), lerp(a.h, b.h, q))
+    }
+}
+
+/// Windows of a ribbon, in their order, side by side and shrunk until all of them are in `room`. Those that wait beside the screen stand
+/// behind the ones that are seen, where nobody could see or click them.
+pub fn side_by_side(all: &[Rect], gap: f32, room: Rect) -> Vec<Rect> {
+    let wide = all.iter().map(|r| r.w).sum::<f32>() + gap * all.len().saturating_sub(1) as f32;
+    let k = (room.w / wide.max(1.0)).min(1.0);
+    let top = all.iter().map(|r| r.y).fold(f32::MAX, f32::min);
+    let middle = (top + all.iter().map(|r| r.bottom()).fold(top, f32::max)) / 2.0;
+    let mut x = room.x + (room.w - wide * k) / 2.0;
+    all.iter()
+        .map(|r| {
+            let at = rect(x, middle + (r.y - middle) * k, r.w * k, r.h * k);
+            x += (r.w + gap) * k;
+            at
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -131,7 +160,7 @@ pub fn zones(cells: &[Rect], plus: Rect, screen: f32, wins: &[Win], on: Over) ->
     for (i, c) in cells.iter().enumerate() {
         // The list has the front one first.
         for w in wins.iter().rev().filter(|w| w.on(i) && !w.through) {
-            let r = within(small(*c, screen, w.at), *c);
+            let r = within(small(*c, screen, w.rest()), *c);
             if r.w > 0.0 && r.h > 0.0 {
                 all.push((Zone::Window(w.h, i), r));
             }
@@ -141,7 +170,7 @@ pub fn zones(cells: &[Rect], plus: Rect, screen: f32, wins: &[Win], on: Over) ->
     if let (Some(i), h) = on {
         if let Some(c) = cells.get(i) {
             if let Some(w) = wins.iter().find(|w| Some(w.h) == h && w.on(i)) {
-                all.push((Zone::Close(w.h, i), cross(close_at(small(*c, screen, w.at), *c))));
+                all.push((Zone::Close(w.h, i), cross(close_at(small(*c, screen, w.rest()), *c))));
             }
             if cells.len() > 1 {
                 all.push((Zone::Remove(i), cross(remove_at(*c))));
@@ -234,6 +263,7 @@ pub fn moved(wins: &mut Vec<Win>, h: isize, to: usize) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     const SCREEN: (f32, f32) = (1920.0, 1080.0);
@@ -299,6 +329,31 @@ mod tests {
         let cell = rect(100.0, 200.0, 480.0, 270.0);
         assert_eq!(small(cell, 1920.0, rect(0.0, 0.0, 1920.0, 1080.0)), cell);
         assert_eq!(small(cell, 1920.0, rect(960.0, 44.0, 400.0, 200.0)), rect(340.0, 211.0, 100.0, 50.0));
+    }
+    #[test]
+    fn a_ribbon_is_laid_out_side_by_side_where_all_of_it_is_seen() {
+        let room = rect(22.0, 0.0, 1876.0, 1080.0);
+        // Two that are seen and three that wait behind them, as they stand on the screen, in the order of the ribbon.
+        let half = rect(0.0, 54.0, 929.0, 1016.0);
+        let all = [half; 5];
+        let laid = side_by_side(&all, 10.0, room);
+        assert!(laid.iter().all(|r| r.x >= room.x - 0.5 && r.right() <= room.right() + 0.5 && r.w > 300.0), "{laid:?}");
+        assert!(laid.windows(2).all(|p| p[1].x > p[0].right()), "none lies over another: {laid:?}");
+        assert!((laid[0].w / laid[0].h - half.w / half.h).abs() < 0.001 && (laid[0].cy() - half.cy()).abs() < 0.5, "no picture is stretched");
+        // What fits is not made smaller.
+        let few = side_by_side(&all[..2], 10.0, room);
+        assert_eq!((few[0].w, few[0].y, few[1].x - few[0].right()), (929.0, 54.0, 10.0));
+        assert!(side_by_side(&[], 10.0, room).is_empty());
+        // Half way there, it is half way between the two.
+        let w = Win { at: half, rest: Some(laid[4]), ..Default::default() };
+        let near = |a: Rect, b: Rect| (a.x - b.x).abs() + (a.y - b.y).abs() + (a.w - b.w).abs() + (a.h - b.h).abs() < 0.01;
+        assert!(near(w.shown(0.0), half) && near(w.shown(1.0), laid[4]));
+        assert!((w.shown(0.5).x - (half.x + laid[4].x) / 2.0).abs() < 0.01);
+        // It is pointed at where it rests.
+        let g = grid(SCREEN, TOP_BAR, 1);
+        let at = small(g.cells[0], 1920.0, laid[4]);
+        let wins = [Win { h: 7, desk: Some(0), at: half, rest: Some(laid[4]), ..Default::default() }];
+        assert_eq!(hit(&zones(&g.cells, g.plus, 1920.0, &wins, (None, None)), at.cx(), at.cy()), Some(Zone::Window(7, 0)));
     }
     #[test]
     fn what_is_on_top_is_hit_and_the_crosses_only_where_the_pointer_is() {

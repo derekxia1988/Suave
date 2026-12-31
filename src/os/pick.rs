@@ -431,6 +431,7 @@ fn show(glass: HWND, painter: &mut Option<Painter>, at: POINT, cells: &Cells, co
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::super::hwnd;
     use super::*;

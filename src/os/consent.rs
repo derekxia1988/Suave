@@ -106,6 +106,7 @@ pub fn plain(family: &str) -> String {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};

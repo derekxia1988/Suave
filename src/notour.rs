@@ -18,6 +18,7 @@ impl Tour {
     pub fn step(&mut self, _: &mut Shell) {
         match *self {}
     }
+    pub fn spoilt(&mut self, _: &windows::core::Error) {}
     pub fn frame(&mut self, _: Option<Duration>, _: [f32; 4]) {
         match *self {}
     }

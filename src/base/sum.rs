@@ -8,6 +8,14 @@ use std::f64::consts;
 ///
 /// `comma`: here the decimals come after a comma, so that "1.500" is most likely a thousand and more.
 pub fn eval(s: &str, comma: bool) -> Option<f64> {
+    whole(s, comma).filter(|v| v.1).map(|v| v.0)
+}
+/// The same for a number that may stand alone, such as the one in "5 km in mi".
+pub fn value(s: &str, comma: bool) -> Option<f64> {
+    whole(s, comma).map(|v| v.0)
+}
+/// The value of all of it, and whether anything was calculated.
+fn whole(s: &str, comma: bool) -> Option<(f64, bool)> {
     // Longer than any sum anybody types. This also bounds the work for what somebody pastes.
     if s.len() > LONGEST {
         return None;
@@ -15,9 +23,19 @@ pub fn eval(s: &str, comma: bool) -> Option<f64> {
     let tokens = read(s.trim().trim_end_matches('='), comma)?;
     let mut p = Parser { tokens: &tokens, at: 0, depth: 0, worked: false };
     let v = p.sum()?.v;
-    (p.at == tokens.len() && p.worked).then_some(v)
+    (p.at == tokens.len()).then_some((v, p.worked))
+}
+/// As `show` writes it, with a comma before the decimals where that is how it is done.
+pub fn shown(v: f64, comma: bool) -> String {
+    let s = show(v);
+    if comma {
+        s.replace('.', ",")
+    } else {
+        s
+    }
 }
 /// As a person would write it: up to 10 significant digits, no trailing zeros, no "-0", scientific only when very large or small.
+/// A large number keeps all of its digits before the decimal sign and two after it, up to the fifteen that can be trusted.
 pub fn show(v: f64) -> String {
     if !v.is_finite() {
         return String::new();
@@ -26,7 +44,11 @@ pub fn show(v: f64) -> String {
         return "0".into();
     }
     // Ten digits and the power of ten, rounded by the formatter.
-    let ten = format!("{v:.9e}");
+    let mut ten = format!("{v:.9e}");
+    let above = ten.split_once('e').and_then(|p| p.1.parse::<usize>().ok()).filter(|p| (8..15).contains(p));
+    if let Some(power) = above {
+        ten = format!("{v:.*e}", (power + 2).min(14));
+    }
     let Some((digits, power)) = ten.split_once('e') else { return ten };
     match (power.parse::<i32>(), ten.parse::<f64>()) {
         // Printed again, the rounded value takes no more digits than it needs.
@@ -74,7 +96,7 @@ impl Func {
 #[derive(Clone, Copy, PartialEq)]
 enum Token {
     Number(f64),
-    /// + - * / ^ %, and x for the cross between two numbers.
+    /// + - * / ^ %, x for the cross between two numbers, and m for a % that can only be a remainder.
     Sign(char),
     Open,
     Close,
@@ -120,6 +142,8 @@ fn read(s: &str, comma: bool) -> Option<Vec<Token>> {
                 i += 1;
                 Token::Sign('^')
             }
+            // "10 % -3": with room on both sides and the sign against its number, this is a remainder and no percentage.
+            '%' if i >= 2 && c[i - 2].is_whitespace() && signed_number(&c[i..]) => Token::Sign('m'),
             '+' | '-' | '*' | '/' | '^' | '%' => Token::Sign(ch),
             '×' | '·' => Token::Sign('*'),
             '÷' => Token::Sign('/'),
@@ -169,6 +193,11 @@ fn read(s: &str, comma: bool) -> Option<Vec<Token>> {
         });
     }
     Some(out)
+}
+/// Space, then a sign with its number right behind it.
+fn signed_number(rest: &[char]) -> bool {
+    let after = rest.iter().position(|c| !c.is_whitespace()).filter(|at| *at > 0);
+    after.is_some_and(|at| matches!(rest.get(at), Some('+' | '-' | '−')) && rest.get(at + 1).is_some_and(|c| c.is_ascii_digit() || matches!(c, '(' | '.' | ',')))
 }
 /// One number as it was typed, with whatever separates its thousands.
 fn number(t: &str, comma: bool) -> Option<f64> {
@@ -266,7 +295,7 @@ impl Parser<'_> {
         let mut a = self.signed()?;
         loop {
             let s = match self.peek() {
-                Some(Token::Sign(s @ ('*' | '/' | '%' | 'x'))) => {
+                Some(Token::Sign(s @ ('*' | '/' | '%' | 'x' | 'm'))) => {
                     self.at += 1;
                     s
                 }
@@ -279,7 +308,7 @@ impl Parser<'_> {
             let b = self.signed()?;
             a = plain(match s {
                 '/' => a.v / b.v,
-                '%' => a.v % b.v,
+                '%' | 'm' => a.v % b.v,
                 _ => a.v * b.v,
             })?;
             self.worked = true;
@@ -336,12 +365,18 @@ impl Parser<'_> {
         match t {
             Token::Number(v) | Token::Constant(v) => plain(v),
             Token::Open => {
-                let v = self.sum()?.v;
+                let inside = self.sum()?;
                 // What is still open at the end is closed there.
                 if !self.take(Token::Close) && self.at < self.tokens.len() {
                     return None;
                 }
-                plain(v)
+                // "(10% + 10%) of 340". Elsewhere what stood in brackets is a number like any other.
+                if inside.percent && self.take(Token::Of) {
+                    let b = self.signed()?;
+                    self.worked = true;
+                    return plain(inside.v * b.v);
+                }
+                plain(inside.v)
             }
             Token::Func(f) => {
                 // With brackets the function ends at them ("sqrt(16)^2"), without them it takes what comes ("sqrt 4^2").
@@ -362,6 +397,7 @@ impl Parser<'_> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     fn eval(s: &str) -> Option<f64> {
@@ -400,6 +436,10 @@ mod tests {
         is("10 % 3", 1.0);
         is("10%3", 1.0);
         is("10 % (2+2)", 2.0);
+        is("10 % -3", 1.0);
+        is("10 % +3", 1.0);
+        is("10% - 3", -2.9);
+        is("10 % - 3", -2.9);
         is("6×7", 42.0);
         is("84÷2", 42.0);
         is("50−8", 42.0);
@@ -424,6 +464,9 @@ mod tests {
         is("10% + 20%", 0.3);
         is("100 + -10%", 90.0);
         is("100 + (10%)", 100.1);
+        is("340 + 20% -5", 403.0);
+        is("(20%) of 340", 68.0);
+        is("(10% + 10%) of 340", 68.0);
     }
     #[test]
     fn functions_and_constants() {
@@ -570,7 +613,12 @@ mod tests {
             (-12.5, "-12.5"),
             (1e14, "100000000000000"),
             (1e15, "1e15"),
-            (123_456_789_012.0, "123456789000"),
+            (123_456_789_012.0, "123456789012"),
+            (121_932_009_755.0, "121932009755"),
+            (12_345_678_901.5, "12345678901.5"),
+            (-12_345_678_901_234.56, "-12345678901234.6"),
+            (999_999_999_999_999.9, "1e15"),
+            (100_000.1 + 0.2, "100000.3"),
             (1.5e21, "1.5e21"),
             (-2.5e-12, "-2.5e-12"),
             (1e-9, "0.000000001"),
@@ -582,6 +630,17 @@ mod tests {
         ] {
             assert_eq!(show(v), s, "{v:e}");
         }
+    }
+    #[test]
+    fn a_large_number_is_not_rounded_off() {
+        assert_eq!(show(eval("1234567*98765").unwrap()), "121932009755");
+        assert_eq!(show(eval("123456789012+1").unwrap()), "123456789013");
+    }
+    #[test]
+    fn a_number_alone_and_the_comma() {
+        assert_eq!((super::value("5", false), super::value("-2,5", true), super::value("2*3", false)), (Some(5.0), Some(-2.5), Some(6.0)));
+        assert_eq!((super::value("1,000", false), super::value("1.500", true), super::value("five", false), super::value("", false)), (None, None, None, None));
+        assert_eq!((shown(2.5, true), shown(2.5, false), shown(1.5e21, true)), ("2,5".into(), "2.5".into(), "1,5e21".into()));
     }
     #[test]
     fn whole_numbers_over_a_range() {
@@ -621,5 +680,66 @@ mod tests {
             }
         }
         assert!(found > 100, "{found}");
+    }
+    #[test]
+    fn whatever_is_typed_as_a_sum_is_answered_with_a_number_or_not_at_all() {
+        use crate::base::chaos::Dice;
+        let parts = [
+            "1",
+            "2",
+            "0",
+            "4",
+            "7",
+            "25",
+            "2+",
+            "3*",
+            "-1",
+            "3.5",
+            "1,000",
+            "99999999999",
+            "+",
+            "-",
+            "*",
+            "/",
+            "^",
+            "(",
+            ")",
+            "%",
+            "!",
+            "sqrt",
+            "pi",
+            "e",
+            "x",
+            "of",
+            "mod",
+            "=",
+            ".",
+            ",",
+            "k",
+            "°",
+            "÷",
+            "×",
+        ];
+        let mut d = Dice::new(17);
+        let mut answered = 0;
+        for round in 0..20_000 {
+            let text = d.words(&parts, 14);
+            let comma = round % 2 == 0;
+            let _ = value(&text, comma);
+            let Some(v) = super::eval(&text, comma) else { continue };
+            answered += 1;
+            assert!(v.is_finite(), "{text:?} gave {v}");
+            // What is shown can be typed again, and is what was meant to nine figures. Only the very large and the very small are
+            // shown with a power of ten, which is not typed.
+            if shown(v, comma).contains('e') {
+                assert!(v.abs() >= 1e12 || v.abs() < 1e-6, "{text:?}: {v} is shown as {:?}", shown(v, comma));
+                continue;
+            }
+            let again = value(&shown(v, comma), comma).unwrap_or_else(|| panic!("{text:?} gave {v}, shown as {:?}", shown(v, comma)));
+            assert!((again - v).abs() <= v.abs() * 1e-8 + 1e-9, "{text:?}: {v} came back as {again}");
+        }
+        assert!(answered > 100, "{answered}");
+        // Deep nesting is refused and does not overflow.
+        assert_eq!(super::eval(&("(".repeat(5000) + "1+1" + &")".repeat(5000)), false), None);
     }
 }

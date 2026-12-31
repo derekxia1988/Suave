@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use windows::core::{s, w, Result, HSTRING, PCSTR};
 use windows::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows::Win32::Storage::FileSystem::{GetFileAttributesExW, GetFileExInfoStandard, WIN32_FILE_ATTRIBUTE_DATA};
@@ -91,6 +91,7 @@ fn run(post: Post<Event>, rx: Receiver<Cmd>) {
         begun: false,
         blind: true,
         stamp: None,
+        unsure: 0,
         known: Known::default(),
         all: vec![],
         apps: HashMap::new(),
@@ -134,6 +135,17 @@ fn pace(ours: bool) -> Duration {
     }
 }
 
+/// Is what was just read all there is for this stamp of the database? Not when the database did not answer: the listener may not have
+/// the newest yet, so it is looked at again, a few times. A database that never answers is not asked about for ever.
+fn settled(stamp: Option<(u64, u32)>, from_the_database: bool, unsure: &mut u8) -> Option<(u64, u32)> {
+    *unsure = if from_the_database { 0 } else { *unsure + 1 };
+    if *unsure == 0 || *unsure >= Known::TRIES {
+        *unsure = 0;
+        return stamp;
+    }
+    None
+}
+
 /// Which notifications have been read. A look may fall between the moment one is written into the database and the one where the
 /// listener has it, and the listener keeps some to itself for good. Only asking a few times tells which it is.
 #[derive(Default)]
@@ -172,6 +184,26 @@ impl Known {
         self.owed.iter().any(|o| o.0 == id && o.2)
     }
 }
+/// Put what a look has brought into the list. `ids`: the numbers there are now, in order; `wanted`: those of them that were asked for;
+/// `fetched`: what came of asking, nothing if it failed. Gives back what is news, and whether the list is to be told again.
+fn sift(known: &mut Known, all: &mut Vec<Toast>, ids: &[u32], wanted: &[u32], fetched: Option<Vec<Toast>>, first: bool) -> (Vec<Toast>, bool) {
+    let had = all.len();
+    all.retain(|t| ids.binary_search(&t.id).is_ok());
+    let failed = fetched.is_none();
+    let mut new = fetched.unwrap_or_default();
+    new.sort_by_key(|t| (t.at, t.id));
+    // Those that were there before us are no news, also when the listener was slow to give them.
+    let news: Vec<Toast> = new.iter().filter(|t| !first && !known.old(t.id)).cloned().collect();
+    if !failed {
+        known.read(wanted, |i| new.iter().any(|t| t.id == i), first);
+    }
+    if !first && new.is_empty() && all.len() == had {
+        return (news, false);
+    }
+    all.extend(new);
+    all.sort_by_key(|t| std::cmp::Reverse((t.at, t.id)));
+    (news, true)
+}
 /// What we know about an app.
 struct App {
     name: String,
@@ -190,6 +222,8 @@ struct List {
     blind: bool,
     /// Of the database, when it was last read.
     stamp: Option<(u64, u32)>,
+    /// How often in a row the database did not answer, and the listener was asked in its place.
+    unsure: u8,
     known: Known,
     all: Vec<Toast>,
     /// By app id.
@@ -221,18 +255,18 @@ impl List {
             return;
         }
         let first = !self.begun;
-        let Some(mut rows) = kept().or_else(|| self.numbers().ok()) else {
+        let asked = kept();
+        let surely = asked.is_some();
+        let Some(mut rows) = asked.or_else(|| self.numbers().ok()) else {
             self.blind = true;
             return;
         };
-        self.stamp = stamp;
+        self.stamp = settled(stamp, surely, &mut self.unsure);
         rows.sort_unstable();
         rows.dedup_by_key(|r| r.0);
         let ids: Vec<u32> = rows.iter().map(|r| r.0).collect();
         let wanted = self.known.wanted(&ids);
         rows.retain(|r| wanted.binary_search(&r.0).is_ok());
-        let had = self.all.len();
-        self.all.retain(|t| ids.binary_search(&t.id).is_ok());
         let fetched = if rows.is_empty() { Ok(vec![]) } else { self.fetch(&rows) };
         let failed = fetched.is_err();
         if failed {
@@ -242,13 +276,10 @@ impl List {
                 return;
             }
         }
-        let mut new = fetched.unwrap_or_default();
         self.begun = true;
-        new.sort_by_key(|t| (t.at, t.id));
-        // Those that were there before us are no news, also when the listener was slow to give them.
-        let news: Vec<&Toast> = new.iter().filter(|t| !first && !self.known.old(t.id)).collect();
+        let (news, tell) = sift(&mut self.known, &mut self.all, &ids, &wanted, fetched.ok(), first);
         if !news.is_empty() && self.ours_to_show() {
-            for t in news {
+            for t in &news {
                 let app = rows.iter().find(|r| r.0 == t.id).map_or("", |r| &r.1);
                 // Where the database could not be read, the app is known by what the notification itself has said.
                 let known = || self.apps.iter().find(|(_, a)| a.source == t.source && a.name == t.app).map_or("", |(id, _)| id);
@@ -258,14 +289,9 @@ impl List {
                 }
             }
         }
-        if !failed {
-            self.known.read(&wanted, |i| new.iter().any(|t| t.id == i), first);
-        }
-        if !first && new.is_empty() && self.all.len() == had {
+        if !tell {
             return;
         }
-        self.all.extend(new);
-        self.all.sort_by_key(|t| std::cmp::Reverse((t.at, t.id)));
         let all = &self.all;
         self.apps.retain(|_, a| all.iter().any(|t| t.source == a.source));
         (self.post)(Event::All(self.all.clone()));
@@ -307,8 +333,11 @@ impl List {
         }
         let app = self.apps.entry(aumid.clone()).or_insert_with(|| {
             let name = info.and_then(|i| i.DisplayInfo().ok()?.DisplayName().ok()).map(|n| n.to_string()).filter(|n| !n.is_empty());
-            let name = name.or_else(|| registered(&aumid, "DisplayName").map(|n| spelled(&n))).unwrap_or_else(|| plain(&aumid));
-            App { name, icon: icon(&aumid).map(Arc::new), source: behind(&aumid).unwrap_or(aumid) }
+            let program = behind(&aumid);
+            // A balloon is known by its program, not by the number Explorer made up for it.
+            let known_by = program.as_deref().unwrap_or(&aumid);
+            let name = name.or_else(|| registered(&aumid, "DisplayName").map(|n| spelled(&n))).unwrap_or_else(|| plain(known_by));
+            App { name, icon: icon(known_by).map(Arc::new), source: program.unwrap_or(aumid) }
         });
         let mut lines = lines.into_iter();
         let title = lines.next().unwrap_or_default();
@@ -346,10 +375,14 @@ fn share_by(s: &Switch, banners: &mut Banners, trial: &mut bool, able: bool, wis
         if *banners == Banners::Ours {
             s.bring_back();
         }
-        *banners = Banners::Windows;
+        // What the user has taken back stays theirs, also when we could not see for a while.
+        if *banners != Banners::Given {
+            *banners = Banners::Windows;
+        }
     } else if *banners == Banners::Ours {
+        // Somebody has turned them on in the settings, with or without a notification since: then they are theirs.
         // Nobody has written down all that the switch does. Should it count as a rule to be quiet as well, we would keep quiet too.
-        if std::mem::take(trial) && !free {
+        if s.now() != Some(0) || std::mem::take(trial) && !free {
             s.bring_back();
             *banners = Banners::Given;
         }
@@ -363,8 +396,11 @@ fn ours_by(s: &Switch, banners: &mut Banners, limited: impl Fn() -> bool) -> boo
         return false;
     }
     let _turn = turn();
-    // Somebody has turned them on again in the settings. Then it is Windows that shows them, and we do not fight about it.
-    if s.now() != Some(0) {
+    // Given back by `banners` in the meantime: Windows shows this one, and they are taken again at the next look.
+    if s.was().is_none() {
+        *banners = Banners::Windows;
+    } else if s.now() != Some(0) {
+        // Somebody has turned them on again in the settings. Then it is Windows that shows them, and we do not fight about it.
         s.bring_back();
         *banners = Banners::Given;
     }
@@ -372,10 +408,7 @@ fn ours_by(s: &Switch, banners: &mut Banners, limited: impl Fn() -> bool) -> boo
 }
 /// In steps of 100 ns since 1601 in Greenwich, as `os::now` counts.
 fn local(at: i64) -> i64 {
-    let utc = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    // The clock on the wall is ahead by a whole number of quarters of an hour; between the two looks at it a second may have passed.
-    let ahead = (now() - utc + 450).div_euclid(900) * 900;
-    at.div_euclid(10_000_000) - 11_644_473_600 + ahead
+    super::wall(at).unwrap_or_else(now)
 }
 /// Does a rule of Windows keep banners away just now: a presentation, a game, certain hours? Takes some ms.
 fn limited() -> bool {
@@ -385,7 +418,12 @@ fn limited() -> bool {
 /// "Do not disturb", by such a rule or because the user has turned it on. Takes some ms.
 pub fn quiet() -> bool {
     let s = Switch::real();
-    s.now() == Some(0) && s.was().is_none() || limited()
+    // Not in the middle of a change of ours, or our own zero would pass for the user's.
+    let theirs = {
+        let _turn = turn();
+        s.now() == Some(0) && s.was().is_none()
+    };
+    theirs || limited()
 }
 
 /// The program behind a balloon: Explorer names the app after the line in the settings of the icon.
@@ -435,7 +473,11 @@ fn stamp() -> Option<(u64, u32)> {
 }
 /// The numbers of all notifications and the ids of their apps, from the database.
 fn kept() -> Option<Vec<(u32, String)>> {
-    let path = CString::new(database()?.to_str()?).ok()?;
+    kept_at(&database()?)
+}
+/// Nothing where it cannot be read to its end: a list that is only half there would take notifications away.
+fn kept_at(path: &std::path::Path) -> Option<Vec<(u32, String)>> {
+    let path = CString::new(path.to_str()?).ok()?;
     let lib = Library(unsafe { LoadLibraryExW(w!("winsqlite3.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok()?);
     type Db = *mut c_void;
     // SAFETY: the functions as sqlite.org describes them. They are only used while the library is loaded.
@@ -559,7 +601,7 @@ impl Switch {
         let read = |s: String| if s.trim() == NOTHING { Some(None) } else { s.trim().parse().ok().map(Some) };
         let file = std::fs::read_to_string(&self.memory);
         // A file that cannot be read still says that it was us. Then there was most likely no value, as nearly everywhere.
-        let some = file.is_ok().then_some(None);
+        let some = (!matches!(&file, Err(e) if e.kind() == std::io::ErrorKind::NotFound)).then_some(None);
         file.ok().and_then(read).or_else(|| reg::text(reg::Root::User, &self.key, &self.mark()).and_then(read)).or(some)
     }
     /// Returns whether it is us who keep the banners away now. If the user does, it is not.
@@ -626,8 +668,10 @@ impl Switch {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
     use windows::Win32::System::Registry::{RegDeleteTreeW, HKEY_CURRENT_USER};
 
     /// A key and a file of our own, gone afterwards whatever happens.
@@ -655,6 +699,97 @@ mod tests {
             let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(self.0.key.as_str())) };
             let _ = std::fs::remove_dir_all(self.0.memory.parent().unwrap());
         }
+    }
+    fn came(id: u32, at: i64) -> Toast {
+        Toast { id, app: "Ana".into(), source: "ana".into(), title: id.to_string(), body: String::new(), icon: None, at }
+    }
+    fn ids(all: &[Toast]) -> Vec<u32> {
+        all.iter().map(|t| t.id).collect()
+    }
+    #[test]
+    fn only_what_came_after_the_first_look_is_news() {
+        let (mut known, mut all) = (Known::default(), vec![]);
+        // The first look: all of them were there before, and are told as the list.
+        let wanted = known.wanted(&[1, 2]);
+        let (news, tell) = sift(&mut known, &mut all, &[1, 2], &wanted, Some(vec![came(2, 20), came(1, 10)]), true);
+        assert_eq!((ids(&news), tell, ids(&all)), (vec![], true, vec![2, 1]));
+        // One more: that one is news, and the newest stands first.
+        let wanted = known.wanted(&[1, 2, 3]);
+        assert_eq!(wanted, [3]);
+        let (news, tell) = sift(&mut known, &mut all, &[1, 2, 3], &wanted, Some(vec![came(3, 30)]), false);
+        assert_eq!((ids(&news), tell, ids(&all)), (vec![3], true, vec![3, 2, 1]));
+        // Nothing changed: nothing is told.
+        let (news, tell) = sift(&mut known, &mut all, &[1, 2, 3], &[], Some(vec![]), false);
+        assert_eq!((ids(&news), tell), (vec![], false));
+        // One was put away elsewhere: the list is told, and there is no news.
+        let (news, tell) = sift(&mut known, &mut all, &[1, 3], &[], Some(vec![]), false);
+        assert_eq!((ids(&news), tell, ids(&all)), (vec![], true, vec![3, 1]));
+    }
+    #[test]
+    fn one_that_the_listener_is_slow_with_is_asked_again_and_news_only_if_it_is_new() {
+        let (mut known, mut all) = (Known::default(), vec![]);
+        let wanted = known.wanted(&[1]);
+        sift(&mut known, &mut all, &[1], &wanted, Some(vec![]), true);
+        // It comes with one that is new.
+        let wanted = known.wanted(&[1, 2]);
+        assert_eq!(wanted, [1, 2]);
+        let (news, tell) = sift(&mut known, &mut all, &[1, 2], &wanted, Some(vec![came(1, 1), came(2, 2)]), false);
+        // The old one is listed but was there before us; the new one is news.
+        assert_eq!((ids(&news), tell, ids(&all)), (vec![2], true, vec![2, 1]));
+    }
+    #[test]
+    fn a_look_that_failed_takes_nothing_for_read() {
+        let (mut known, mut all) = (Known::default(), vec![came(1, 1)]);
+        known.seen.push(1);
+        let wanted = known.wanted(&[1, 2]);
+        let (news, tell) = sift(&mut known, &mut all, &[1, 2], &wanted, None, false);
+        assert_eq!((ids(&news), tell), (vec![], false));
+        // It is asked for again, as often as before.
+        assert_eq!(known.wanted(&[1, 2]), [2]);
+        assert!(known.owed.is_empty());
+        // What has gone meanwhile is still taken away.
+        assert!(sift(&mut known, &mut all, &[2], &[2], None, false).1 && all.is_empty());
+    }
+    /// Write a database with these words, as Windows keeps one.
+    fn database_of(path: &std::path::Path, sql: &str) {
+        let lib = Library(unsafe { LoadLibraryExW(w!("winsqlite3.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.unwrap());
+        type Db = *mut c_void;
+        unsafe {
+            let open: unsafe extern "system" fn(*const c_char, *mut Db) -> i32 = std::mem::transmute(lib.get(s!("sqlite3_open")).unwrap());
+            let close: unsafe extern "system" fn(Db) -> i32 = std::mem::transmute(lib.get(s!("sqlite3_close")).unwrap());
+            let exec: unsafe extern "system" fn(Db, *const c_char, *const c_void, *const c_void, *const c_void) -> i32 = std::mem::transmute(lib.get(s!("sqlite3_exec")).unwrap());
+            let mut db = std::ptr::null_mut();
+            let name = CString::new(path.to_str().unwrap()).unwrap();
+            assert_eq!(open(name.as_ptr(), &mut db), 0);
+            let sql = CString::new(sql).unwrap();
+            assert_eq!(exec(db, sql.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null()), 0);
+            assert_eq!(close(db), 0);
+        }
+    }
+    #[test]
+    fn the_notifications_are_read_from_the_database_or_not_at_all() {
+        let dir = std::env::temp_dir().join(format!("Suave.Test.db.{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("wpndatabase.db");
+        assert_eq!(kept_at(&file), None, "there is none");
+        database_of(
+            &file,
+            "CREATE TABLE Notification(Id INTEGER, HandlerId INTEGER, Type TEXT);\
+             CREATE TABLE NotificationHandler(RecordId INTEGER, PrimaryId TEXT);\
+             INSERT INTO NotificationHandler VALUES (1, 'Ana.Mail'), (2, NULL);\
+             INSERT INTO Notification VALUES (7, 1, 'toast'), (8, 2, 'toast'), (9, 1, 'tile'), (10, 3, 'toast');",
+        );
+        // Only the toasts, and of one that does not say which app it is the number all the same.
+        let mut rows = kept_at(&file).unwrap();
+        rows.sort();
+        assert_eq!(rows, [(7, "Ana.Mail".into()), (8, String::new())]);
+        // Something else than what was expected there: no answer, and not an empty one.
+        let other = dir.join("other.db");
+        database_of(&other, "CREATE TABLE Something(Id INTEGER);");
+        assert_eq!(kept_at(&other), None);
+        std::fs::write(&other, b"this is no database, though it has a name like one").unwrap();
+        assert_eq!(kept_at(&other), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn banners_come_back_as_they_were() {
@@ -719,6 +854,13 @@ mod tests {
             p.bring_back();
             assert_eq!((p.now(), p.clean()), (Some(3), true), "{name}");
         }
+        // A file that is no text says it as well.
+        let p = Place::new("no text");
+        assert!(p.put_away());
+        reg::remove(&p.key, "V.Suave");
+        std::fs::write(&p.memory, [0xFF, 0xFE, 0x80]).unwrap();
+        p.bring_back();
+        assert_eq!((p.now(), p.clean()), (None, true));
         // With nothing readable left it is still ours, and not a wish of the user.
         let p = Place::new("both");
         assert!(p.put_away());
@@ -819,8 +961,37 @@ mod tests {
         assert_eq!((d.banners, d.place.now()), (Banners::Given, Some(1)));
         assert!(d.place.clean());
         assert_eq!(d.share(true, true, false), (Banners::Given, Some(1)));
-        // Also after we could not see for a while does a new look start with Windows.
-        assert_eq!(d.share(false, true, false).0, Banners::Windows);
+        // Also after we could not see for a while, or the shell did not want them.
+        assert_eq!(d.share(false, true, false), (Banners::Given, Some(1)));
+        assert_eq!(d.share(true, false, false), (Banners::Given, Some(1)));
+        assert_eq!(d.share(true, true, false), (Banners::Given, Some(1)));
+        // Turned on in the settings while nothing came in: theirs as well, also when they then choose to be quiet.
+        let mut d = Desk::new("taken quietly");
+        d.share(true, true, false);
+        d.place.set(1);
+        assert_eq!(d.share(true, true, false), (Banners::Given, Some(1)));
+        d.place.set(0);
+        assert_eq!(d.share(true, true, false), (Banners::Given, Some(0)));
+        assert!(!d.ours(false) && d.place.clean());
+    }
+    #[test]
+    fn given_back_from_outside_is_not_taken_for_the_user() {
+        let mut d = Desk::new("outside and a note");
+        d.place.set(1);
+        d.share(true, true, false);
+        // As `banners(true)` and then `banners(false)` leave it, before the thread has looked: a notification comes in first.
+        d.place.bring_back();
+        assert!(!d.ours(false), "Windows shows this one");
+        assert_eq!(d.banners, Banners::Windows);
+        assert_eq!(d.share(true, true, false), (Banners::Ours, Some(0)));
+    }
+    #[test]
+    fn what_the_database_did_not_say_is_asked_again_a_few_times() {
+        let (stamp, mut unsure) = (Some((5, 6)), 0);
+        assert_eq!(settled(stamp, true, &mut unsure), stamp);
+        assert_eq!(settled(stamp, false, &mut unsure), None);
+        assert_eq!(settled(stamp, true, &mut unsure), stamp);
+        assert_eq!([0; 4].map(|_| settled(stamp, false, &mut unsure).is_some()), [false, false, true, false]);
     }
     #[test]
     fn if_putting_them_away_keeps_us_quiet_too_they_go_back() {
@@ -888,5 +1059,17 @@ mod tests {
     fn a_moment_is_told_as_the_clock_on_the_wall() {
         let utc = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
         assert!((local((utc + 11_644_473_600) * 10_000_000) - now()).abs() <= 1);
+    }
+    #[test]
+    fn whatever_a_program_calls_itself_gives_a_name_without_harm() {
+        use crate::base::chaos::Dice;
+        let parts = ["Microsoft", ".", "!", "_", "App", "{6D809377-6AF0-444B-8957-A3773F02200E}", "\\", "exe", "8wekyb3d8bbwe", "Ana", BALLOON, "@", ",", "-", "é", "9"];
+        let mut d = Dice::new(20);
+        for _ in 0..3000 {
+            let id = d.words(&parts, 8);
+            let name = plain(&id);
+            assert!(name.chars().count() <= id.chars().count() + 1, "{id:?} is called {name:?}");
+            let _ = (behind(&id), spelled(&id));
+        }
     }
 }
