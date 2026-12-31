@@ -18,6 +18,11 @@ The list of pages also has *Windows settings*, which opens those of Windows.
 
 | Setting | Key | What it does | Values | As made |
 |---|---|---|---|---|
+| Material | `material` | What the frame is made of | Solid, Glass, Liquid Glass | Solid |
+| Transparency | `clear` | How much of the background shows through the glass. Available with Glass and Liquid Glass | 0 to 100 % | 50 % |
+| Light tint | `light-tint` | Minimum light overlay on Liquid Glass in light mode | 0 to 100 % | 6 % |
+| Dark tint | `dark-tint` | Minimum dark overlay on Liquid Glass in dark mode | 0 to 100 % | 10 % |
+| Auto contrast | `auto-contrast` | Adjust the background under text on Liquid Glass | on, off | on |
 | Looks | | Six looks, one click each | Suave, Glass, Ink, Bloom, Line, Isles | Suave |
 | Save this look | | Writes the look to `look.toml` | | |
 | Load saved look | | Takes the look from that file | | |
@@ -25,8 +30,6 @@ The list of pages also has *Windows settings*, which opens those of Windows.
 | Strength | `vivid` | How strong the colour is | 20 to 170 % | 100 % |
 | Dark or light | `mode` | | As Windows, Dark, Light | As Windows |
 | Night light from 20:00 to 7:00 | `night-light-by-itself` | The [night light](guide.md#night-light) comes on in the evening and goes in the morning | on, off | off |
-| Material | `material` | What the frame is made of | Solid, Glass | Solid |
-| Clearness | `clear` | Glass only: from tinted, dark and calm, to frosted liquid glass, bright and full of colour from 80 % up. At 100 % small grey words are harder to read over a white wallpaper | 0 to 100 % | 50 % |
 | Round corners | `round` | How round the corners are | 55 to 145 % | 100 % |
 | Shadow | `shadow` | How deep the shadow is | 0 to 200 % | 100 % |
 | Frame | `frame` | How wide the frame is beside and below the windows | 0 to 20 | 10 |
@@ -34,8 +37,13 @@ The list of pages also has *Windows settings*, which opens those of Windows.
 
 The night light itself is a tile in [quick settings](guide.md#quick-settings); here it is told to come on by itself.
 
-Glass needs the transparency effects of Windows. It is solid while those are off, while energy saver is on and in a remote
-session.
+With *Liquid Glass*, move *Transparency* to the left for an opaque surface or to the right to let more colour through.
+At 100 % the tint for the active mode sets the remaining coverage. Both tints are saved separately, including when following Windows.
+*Auto contrast* lightens dark areas in light mode and dims bright areas in dark mode. For the least tint, set *Transparency* to 100 %,
+set the tint to 0 % and turn off *Auto contrast*. Text may be harder to read on some wallpapers.
+Windows still blurs the background and a reflection follows the pointer along the rim of the bar, dock and panels.
+With *Glass*, the background gets brighter above 80 % and small grey words can be harder to read.
+Both kinds of glass turn solid when Windows transparency effects are off, when energy saver is on or in a remote session.
 
 **The six looks** change colour, dark or light, material, shape and speed, and leave the bar, the dock and the search as you
 arranged them. *Suave* is
@@ -243,11 +251,14 @@ its settings while you edit, and start it anew right after:
 
 | Key | Type | Values or limits | As made |
 |---|---|---|---|
-| `material` | word | `"solid"`, `"glass"` | `"solid"` |
+| `material` | word | `"solid"`, `"glass"`, `"liquid-glass"` | `"solid"` |
 | `mode` | word | `"system"`, `"dark"`, `"light"` | `"system"` |
 | `hue` | whole number | degrees, taken round 360; no line: from the wallpaper | no line |
 | `vivid` | number | 0.2 to 1.7 | 1.0 |
 | `clear` | number | 0.0 to 1.0 | 0.5 |
+| `light-tint` | number | 0.0 to 1.0 | 0.06 |
+| `dark-tint` | number | 0.0 to 1.0 | 0.10 |
+| `auto-contrast` | true or false | | true |
 | `round` | number | 0.55 to 1.45 | 1.0 |
 | `shadow` | number | 0.0 to 2.0 | 1.0 |
 | `frame` | number | 0 to 20 | 10.0 |
@@ -296,7 +307,7 @@ Files from older versions still work: `pace` may be `"calm"`, `"quick"` or `"ins
 
 ### look.toml
 
-The saved look, written by *Save this look*. It holds only what is seen: `material`, `mode`, `hue`, `vivid`, `clear`, `round`,
+The saved look, written by *Save this look*. It holds only what is seen: `material`, `mode`, `hue`, `vivid`, `clear`, `light-tint`, `dark-tint`, `auto-contrast`, `round`,
 `shadow`, `frame`, `pace`, `mark`, `desktops`, `title`, `date`, `dated`, `seconds`, `clock`, `meters`, `memory`, `network`,
 `sound`, `bell`, `music`, `lively`, `icons`, `magnify`, `swell` and `marks`. Anything else in it is ignored, so a look from
 somebody else cannot change where the web is searched or what is asked of GitHub. A key it does not have goes back to as made.

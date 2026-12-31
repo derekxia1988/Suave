@@ -1561,12 +1561,13 @@ impl Shell {
         // The place of a pin that is pulled away stays, closed, for it may come back.
         let out = &self.dock.out;
         self.slots.retain(|s| s.there.goal > 0.0 || s.there.moving() || out.as_ref() == Some(&s.id));
-        self.theme = self.from.mix(&self.to, crate::motion::smooth(self.tint.x)).on_glass(&self.pane(), self.glass.x);
-        if (toning || self.toned != self.prefs.clear) && self.g.back.look() == Look::Glass {
-            let _ = self.g.back.tone(&self.pane(), self.night.x, self.theme.accent);
-            self.toned = self.prefs.clear;
+        let pane = self.pane();
+        self.theme = self.from.mix(&self.to, crate::motion::smooth(self.tint.x)).on_glass(&pane, self.glass.x);
+        if (toning || self.toned != pane.body) && self.g.back.look() != Look::Solid {
+            let _ = self.g.back.tone(&pane, self.night.x, self.theme.accent);
+            self.toned = pane.body;
         }
-        if self.glass.goal == 0.0 && !self.glass.moving() && self.g.back.look() == Look::Glass && !self.clear_dock() {
+        if self.glass.goal == 0.0 && !self.glass.moving() && self.g.back.look() != Look::Solid && !self.clear_dock() {
             // The last thin body has been shown.
             let _ = self.g.back.set(Look::Solid);
         }
@@ -2824,6 +2825,7 @@ impl Shell {
         // Windows also reports a pointer that stands still, when something appears under it. That is no choice.
         let moved = at.is_some() && at != self.last_at;
         self.last_at = at.or(self.last_at);
+        self.dirty |= self.prefs.material == Material::LiquidGlass && self.glass.x > 0.0 && at != self.mouse;
         self.mouse = at;
         // While music plays nobody else asks for this.
         self.swell();
@@ -3460,7 +3462,7 @@ impl Shell {
     }
     /// The glass as it is now: as clear and with as deep a shadow as was chosen.
     pub fn pane(&self) -> Pane {
-        let mut p = Pane::of(self.night.x, self.prefs.clear);
+        let mut p = if self.prefs.material == Material::LiquidGlass { Pane::liquid(self.night.x, &self.prefs) } else { Pane::of(self.night.x, self.prefs.clear) };
         // On glass a deeper shadow than it was made with would bring out glass where there is only shadow.
         let deep = p.shade * self.prefs.shadow;
         // The same where the glass is only there for a clear dock.
@@ -3471,10 +3473,10 @@ impl Shell {
     /// Glass if it was chosen and can be had. It is laid under the picture before the body gets thin, or the bare screen would
     /// flash through.
     pub fn choose_glass(&mut self) {
-        let material = self.prefs.material == Material::Glass;
+        let material = self.prefs.material != Material::Solid;
         // A clear dock is seen through, and what is behind it is blurred the same way; all else stays solid over it.
         let on = (material || self.clear_dock()) && plain().is_none();
-        let on = on && self.g.back.tone(&self.pane(), self.night.x, self.to.accent).and_then(|_| self.g.back.set(Look::Glass)).is_ok();
+        let on = on && self.g.back.tone(&self.pane(), self.night.x, self.to.accent).is_ok();
         self.glass.go((on && material) as u8 as f32);
         self.windows_now();
         self.dirty = true;

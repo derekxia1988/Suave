@@ -134,7 +134,7 @@ choice!(
     /// How windows share the screen while they tile.
     Layout, Spiral { Spiral = "Spiral", Main = "Main", Ribbon = "Ribbon" }
 );
-choice!(Material, Solid { Solid = "Solid", Glass = "Glass" });
+choice!(Material, Solid { Solid = "Solid", Glass = "Glass", LiquidGlass = "Liquid Glass" });
 choice!(
     /// The side of the screen the bar stands at.
     Place, Top { Top = "Top", Bottom = "Bottom", Left = "Left", Right = "Right" }
@@ -322,6 +322,10 @@ pub struct Prefs {
     pub vivid: f32,
     /// How clear the glass is, from frosted to clear.
     pub clear: f32,
+    /// Minimum tint on Liquid Glass at full transparency, for each theme.
+    pub light_tint: f32,
+    pub dark_tint: f32,
+    pub auto_contrast: bool,
     /// How round the corners are, 1 as it was made.
     pub round: f32,
     pub shadow: f32,
@@ -503,7 +507,8 @@ macro_rules! settings {
     };
 }
 settings!(
-    material "material", mode "mode", hue "hue", vivid "vivid", clear "clear", round "round", shadow "shadow", frame "frame", pace "pace", mark "mark",
+    material "material", mode "mode", hue "hue", vivid "vivid", clear "clear", light_tint "light-tint", dark_tint "dark-tint", auto_contrast "auto-contrast",
+    round "round", shadow "shadow", frame "frame", pace "pace", mark "mark",
     desktops "desktops", title "title", date "date", dated "dated", seconds "seconds", clock "clock", meters "meters", memory "memory", load_percent "load-percent", graphics "graphics", traffic "network-speed", weather "weather", town "weather-town", degrees "degrees",
     network "network", sound "sound", bell "bell", music "music", lively "lively", dock "dock", icons "icons", magnify "magnify", swell "swell",
     labels "labels", marks "marks", explorer "explorer", columns "columns", files "files", web "web", engine "engine", own "own", banners "banners", stays "stays",
@@ -523,6 +528,9 @@ impl Default for Prefs {
             hue: None,
             vivid: 1.0,
             clear: 0.5,
+            light_tint: LIGHT_TINT,
+            dark_tint: DARK_TINT,
+            auto_contrast: true,
             round: 1.0,
             shadow: 1.0,
             frame: 10.0,
@@ -622,6 +630,8 @@ pub const ICONS: (f32, f32) = (32.0, 64.0);
 pub const SWELL: (f32, f32) = (0.1, 0.8);
 /// As round as the dock was made.
 pub const DOCK_ROUND: f32 = 0.6;
+pub const LIGHT_TINT: f32 = 0.06;
+pub const DARK_TINT: f32 = 0.10;
 pub const DOCK_GAP: (f32, f32) = (0.0, 24.0);
 /// Between windows that tile.
 pub const TILE_GAP: (f32, f32) = (0.0, 30.0);
@@ -634,7 +644,7 @@ pub const COLUMNS: (u8, u8) = (4, 7);
 /// How long a banner can be asked to stay, in seconds.
 pub const STAYS: [f32; 4] = [3.0, 5.2, 10.0, 20.0];
 /// What a look is made of: these go into a saved one, and nothing else comes out of it.
-pub const LOOK: [&str; 50] = [
+pub const LOOK: [&str; 53] = [
     "graphics",
     "network-speed",
     "material",
@@ -642,6 +652,9 @@ pub const LOOK: [&str; 50] = [
     "hue",
     "vivid",
     "clear",
+    "light-tint",
+    "dark-tint",
+    "auto-contrast",
     "round",
     "shadow",
     "frame",
@@ -731,6 +744,8 @@ impl Prefs {
         keep(&mut self.frame, (0.0, MOST_FRAME), 10.0);
         keep(&mut self.vivid, VIVID, 1.0);
         keep(&mut self.clear, (0.0, 1.0), 0.5);
+        keep(&mut self.light_tint, (0.0, 1.0), LIGHT_TINT);
+        keep(&mut self.dark_tint, (0.0, 1.0), DARK_TINT);
         keep(&mut self.round, ROUND, 1.0);
         keep(&mut self.shadow, SHADOW, 1.0);
         keep(&mut self.pace, PACE, 1.0);
@@ -901,6 +916,16 @@ mod tests {
         let p = Prefs::read("bar-side = \"bottom\"\ndock-side = \"bottom\"\n");
         assert_eq!((p.bar_side, p.dock_side), (Place::Bottom, DockPlace::Bottom));
         assert_eq!(p.dock_side.side(p.bar_side.side()), p.bar_side.side());
+    }
+    #[test]
+    fn liquid_glass_is_kept_in_settings_and_saved_looks() {
+        let p = Prefs::read("material = 'liquid-glass'\nclear = 0.75\nlight-tint = 0.03\ndark-tint = 0.21\nauto-contrast = false");
+        assert_eq!(p.material, Material::LiquidGlass);
+        assert_eq!((p.light_tint, p.dark_tint, p.auto_contrast), (0.03, 0.21, false));
+        assert_eq!(Prefs::read(&p.text()), p);
+        assert_eq!(Prefs::default().with_look(&p.look_text()), Some(p));
+        let p = Prefs::read("light-tint = -1\ndark-tint = 2");
+        assert_eq!((p.light_tint, p.dark_tint), (0.0, 1.0));
     }
     fn odd() -> Prefs {
         Prefs {

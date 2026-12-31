@@ -80,7 +80,16 @@ impl Theme {
     /// The same on glass, `k` of the way there. What stood out by being lighter now does so by letting less through.
     pub fn on_glass(self, pane: &Pane, k: f32) -> Theme {
         let white = |a: f32| Colour::WHITE.alpha(a);
-        Theme { lid: self.lid.mix(self.lid.alpha(pane.body), k), raised: self.raised.mix(white(pane.raised), k), higher: self.higher.mix(white(pane.higher), k), ..self }
+        let ink = if self.text.g < 0.5 { Colour::BLACK } else { Colour::WHITE };
+        let contrast = if pane.is_liquid() { (1.0 - pane.body) * k } else { 0.0 };
+        Theme {
+            lid: self.lid.mix(self.lid.alpha(pane.body), k),
+            raised: self.raised.mix(white(pane.raised), k),
+            higher: self.higher.mix(white(pane.higher), k),
+            text: self.text.mix(ink, 0.7 * contrast),
+            dim: self.dim.mix(ink, 0.6 * contrast),
+            ..self
+        }
     }
     pub fn mix(&self, o: &Theme, t: f32) -> Theme {
         let m = |a: Colour, b: Colour| a.mix(b, t);
@@ -126,20 +135,27 @@ mod tests {
     }
     #[test]
     fn the_clearest_glass_can_be_read_over_anything() {
-        use crate::glass::{Pane, CLEAREST, CLEAR_FROM, DARK_CLEAR, LIGHT_CLEAR};
+        use crate::glass::{backdrop, tones, Pane, CLEAR_FROM, DARK_CLEAR, LIGHT_CLEAR};
         // As it was made, and at the very end of the slider, where who wants it that clear gets it over a wallpaper that is not all white.
+        let prefs = crate::prefs::Prefs { clear: 1.0, ..Default::default() };
         let usual = [5.5, 5.0, 3.0];
         let least = [4.0, 3.0, 2.2];
-        for (dark, pane, [text, field, dim]) in
-            [(true, Pane::of(1.0, CLEAR_FROM), usual), (false, Pane::of(0.0, CLEAR_FROM), usual), (true, DARK_CLEAR, least), (false, LIGHT_CLEAR, least)]
-        {
+        for (dark, pane, [text, field, dim]) in [
+            (true, Pane::of(1.0, CLEAR_FROM), usual),
+            (false, Pane::of(0.0, CLEAR_FROM), usual),
+            (true, DARK_CLEAR, least),
+            (false, LIGHT_CLEAR, least),
+            (true, Pane::liquid(1.0, &prefs), [4.5, 4.0, 3.0]),
+            (false, Pane::liquid(0.0, &prefs), [4.5, 4.0, 3.0]),
+        ] {
             for h in (0..360).step_by(15) {
                 for s in [0.2, 1.0, crate::prefs::VIVID.1] {
                     let t = Theme::new(dark, h as f32, s).on_glass(&pane, 1.0);
-                    for behind in [Colour::BLACK, Colour::WHITE] {
-                        // What the glass makes of it, and the thinnest body on top.
-                        let toned = Colour::BLACK.mix(Colour::WHITE, behind.r * pane.range + pane.floor);
-                        let ground = toned.mix(t.body, CLEAREST);
+                    let (range, floor) = tones(&pane, t.accent, dark as u8 as f32);
+                    for behind in [[0.0; 3], [0.12; 3], [0.5; 3], [1.0; 3], [0.1, 0.2, 0.9], [0.9, 0.1, 0.3], [0.9, 0.0, 0.9], [0.0, 1.0, 0.0]] {
+                        let rgb = backdrop(behind, pane.look);
+                        let [r, g, b] = [0, 1, 2].map(|i| (range[i] * rgb[i].powf(pane.bend) + floor[i]).clamp(0.0, 1.0));
+                        let ground = Colour { r, g, b, a: 1.0 }.mix(t.body, pane.body);
                         let raised = ground.mix(Colour::WHITE, pane.raised);
                         for (a, b, least) in [(t.text, ground, text), (t.text, raised, field), (t.dim, ground, dim)] {
                             assert!(a.contrast(b) >= least, "{dark} {h} {s} {behind:?}: {:.2} < {least}", a.contrast(b));

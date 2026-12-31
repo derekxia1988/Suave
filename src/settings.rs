@@ -17,6 +17,9 @@ pub enum Opt {
     Mode,
     Vivid,
     Clear,
+    LightTint,
+    DarkTint,
+    AutoContrast,
     Round,
     Shadow,
     Frame,
@@ -147,6 +150,8 @@ pub fn slid(p: &mut Prefs, o: Opt, v: f32) {
     match o {
         Opt::Vivid => p.vivid = step(along(prefs::VIVID, v), 0.05),
         Opt::Clear => p.clear = step(v.clamp(0.0, 1.0), 0.05),
+        Opt::LightTint => p.light_tint = step(v.clamp(0.0, 1.0), 0.01),
+        Opt::DarkTint => p.dark_tint = step(v.clamp(0.0, 1.0), 0.01),
         Opt::Round => p.round = step(along(prefs::ROUND, v), 0.05),
         Opt::Shadow => p.shadow = step(along(prefs::SHADOW, v), 0.1),
         Opt::Frame => p.frame = (v.clamp(0.0, 1.0) * prefs::MOST_FRAME).round(),
@@ -170,6 +175,8 @@ pub fn stands(p: &Prefs, o: Opt) -> (f32, String) {
     match o {
         Opt::Vivid => (part(prefs::VIVID, p.vivid), percent(p.vivid)),
         Opt::Clear => (p.clear, percent(p.clear)),
+        Opt::LightTint => (p.light_tint, percent(p.light_tint)),
+        Opt::DarkTint => (p.dark_tint, percent(p.dark_tint)),
         Opt::Round => (part(prefs::ROUND, p.round), percent(p.round)),
         Opt::Shadow => (part(prefs::SHADOW, p.shadow), percent(p.shadow)),
         Opt::Frame => (p.frame / prefs::MOST_FRAME, format!("{}", p.frame.round())),
@@ -193,6 +200,7 @@ pub fn chosen(p: &mut Prefs, o: Opt, n: usize) {
     let flip = |b: &mut bool| *b = !*b;
     match o {
         Opt::Material => p.material = Material::nth(n),
+        Opt::AutoContrast => flip(&mut p.auto_contrast),
         Opt::Mode => p.mode = Mode::nth(n),
         Opt::Mark => flip(&mut p.mark),
         Opt::Desktops => flip(&mut p.desktops),
@@ -363,7 +371,7 @@ impl Shell {
             self.whole.now = None;
         }
         self.items_chosen(was);
-        if (p.material, p.dock_body, p.dock_shape) != (was.material, was.dock_body, was.dock_shape) {
+        if (p.material, p.auto_contrast, p.dock_body, p.dock_shape) != (was.material, was.auto_contrast, was.dock_body, was.dock_shape) {
             self.choose_glass();
         }
         if p.dock_spot != was.dock_spot {
@@ -567,9 +575,11 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const SLIDERS: [Opt; 16] = [
+    const SLIDERS: [Opt; 18] = [
         Opt::Vivid,
         Opt::Clear,
+        Opt::LightTint,
+        Opt::DarkTint,
         Opt::Round,
         Opt::Shadow,
         Opt::Frame,
@@ -631,7 +641,7 @@ mod tests {
     #[test]
     fn what_is_chosen_is_what_is_shown() {
         for (o, answers) in [
-            (Opt::Material, 2),
+            (Opt::Material, Material::ALL.len()),
             (Opt::Mode, 3),
             (Opt::Clock, 3),
             (Opt::Dated, 6),
@@ -677,6 +687,7 @@ mod tests {
             Opt::Names,
             Opt::Daily,
             Opt::Evening,
+            Opt::AutoContrast,
             Opt::DockLine,
             Opt::WeekNumbers,
             Opt::Weekend,

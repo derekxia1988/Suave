@@ -5,7 +5,8 @@ use crate::base::colour::Colour;
 use crate::base::damage::{differ, Area};
 use crate::base::rect::Rect;
 use crate::liquid::{figures, Bend};
-use std::cell::{Cell, RefCell};
+use crate::prefs::Prefs;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::f32::consts::TAU;
 use windows::core::*;
 use windows::Foundation::{IPropertyValue, PropertyValue, TimeSpan};
@@ -34,11 +35,20 @@ pub use music::Canvas;
 pub enum Look {
     Solid,
     Glass,
+    Liquid(Contrast),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Contrast {
+    Off,
+    Light,
+    Dark,
 }
 
 /// How the glass looks in one of the two modes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pane {
+    pub look: Look,
     /// How much of the colour of the body lies on the glass.
     pub body: f32,
     /// What is behind keeps this much of its range and starts at this brightness. The bend favours what lies
@@ -55,17 +65,53 @@ pub struct Pane {
     pub raised: f32,
     pub higher: f32,
 }
-pub const DARK: Pane = Pane { body: 0.56, range: 0.45, floor: 0.02, bend: 0.8, rim: 0.48, glow: 0.035, shade: 0.20, raised: 0.05, higher: 0.10 };
-pub const LIGHT: Pane = Pane { body: 0.56, range: 0.40, floor: 0.60, bend: 1.3, rim: 0.85, glow: 0.07, shade: 0.15, raised: 0.42, higher: 0.62 };
+pub const DARK: Pane = Pane { look: Look::Glass, body: 0.56, range: 0.45, floor: 0.02, bend: 0.8, rim: 0.48, glow: 0.035, shade: 0.20, raised: 0.05, higher: 0.10 };
+pub const LIGHT: Pane = Pane { look: Look::Glass, body: 0.56, range: 0.40, floor: 0.60, bend: 1.3, rim: 0.85, glow: 0.07, shade: 0.15, raised: 0.42, higher: 0.62 };
 
 /// The clearest there is: nearly all of what is behind comes through, and it is the light along the edge that says where the glass is.
 /// White words can still be read on it in front of a white wallpaper, and black ones in front of a black.
-pub const DARK_CLEAR: Pane = Pane { body: CLEAREST, range: 0.73, floor: 0.02, bend: 0.90, rim: 0.90, glow: 0.10, shade: 0.20, raised: 0.09, higher: 0.17 };
-pub const LIGHT_CLEAR: Pane = Pane { body: CLEAREST, range: 0.70, floor: 0.28, bend: 1.0, rim: 1.0, glow: 0.12, shade: 0.15, raised: 0.36, higher: 0.55 };
+pub const DARK_CLEAR: Pane = Pane { look: Look::Glass, body: CLEAREST, range: 0.73, floor: 0.02, bend: 0.90, rim: 0.90, glow: 0.10, shade: 0.20, raised: 0.09, higher: 0.17 };
+pub const LIGHT_CLEAR: Pane = Pane { look: Look::Glass, body: CLEAREST, range: 0.70, floor: 0.28, bend: 1.0, rim: 1.0, glow: 0.12, shade: 0.15, raised: 0.36, higher: 0.55 };
 /// From here on the glass is not only thinner but clearer, up to these two.
 pub const CLEAR_FROM: f32 = 0.8;
 
 impl Pane {
+    pub fn is_liquid(&self) -> bool {
+        matches!(self.look, Look::Liquid(_))
+    }
+    fn fill(&self, body: Colour, glass: f32) -> D2D1_COLOR_F {
+        let a = 1.0 + (self.body - 1.0) * glass;
+        // One black alpha step marks untinted glass for the blur without adding white.
+        if self.is_liquid() && a < 1.0 / 255.0 {
+            return D2D1_COLOR_F { a: 1.0 / 255.0, ..Default::default() };
+        }
+        D2D1_COLOR_F { r: body.r, g: body.g, b: body.b, a }
+    }
+    pub fn liquid(dark: f32, prefs: &Prefs) -> Pane {
+        let clear = prefs.clear;
+        let mix = |light: f32, night: f32| light + (night - light) * dark;
+        let contrast = if !prefs.auto_contrast {
+            Contrast::Off
+        } else if dark < 0.5 {
+            Contrast::Light
+        } else {
+            Contrast::Dark
+        };
+        let body = 1.0 - clear + clear * mix(prefs.light_tint, prefs.dark_tint);
+        let (bare, _) = mask(body, true);
+        Pane {
+            look: Look::Liquid(contrast),
+            body,
+            range: 1.0,
+            floor: 0.0,
+            bend: 1.0,
+            rim: mix(0.90, 0.72),
+            glow: mix(0.18, 0.23),
+            shade: (bare - 1.0 / 255.0).max(0.0) * 0.67,
+            raised: mix(0.26 - 0.14 * clear, 0.07),
+            higher: mix(0.42 - 0.18 * clear, 0.15),
+        }
+    }
     /// As clear as was chosen, 0 to 1.
     pub fn of(dark: f32, clear: f32) -> Pane {
         let p = Pane::at(dark);
@@ -74,6 +120,7 @@ impl Pane {
         let k = ((clear - CLEAR_FROM) / (1.0 - CLEAR_FROM)).clamp(0.0, 1.0);
         let m = |f: fn(&Pane) -> f32| mix(f(&p), mix(f(&LIGHT_CLEAR), f(&DARK_CLEAR), dark), k);
         Pane {
+            look: Look::Glass,
             body,
             range: m(|p| p.range),
             floor: m(|p| p.floor),
@@ -89,6 +136,7 @@ impl Pane {
     pub fn at(dark: f32) -> Pane {
         let m = |f: fn(&Pane) -> f32| f(&LIGHT) + (f(&DARK) - f(&LIGHT)) * dark;
         Pane {
+            look: Look::Glass,
             body: m(|p| p.body),
             range: m(|p| p.range),
             floor: m(|p| p.floor),
@@ -102,13 +150,33 @@ impl Pane {
     }
 }
 
-/// Blurring greys what is behind; this gives the colours back.
-const LIVELY: f32 = 1.6;
+/// Strongly saturated colours can wash out white lettering even at low luminance.
+fn saturation(look: Look) -> f32 {
+    if look == Look::Liquid(Contrast::Dark) {
+        1.12
+    } else {
+        1.6
+    }
+}
 const TINT: f32 = 0.35;
-/// Below the first the picture is only shadow and has no glass under it, above the second it is body and has all of
-/// it. `Pane::body` has to stay above, and the shadow in the corners is up to a third deeper than `Pane::shade`.
-const BARE: f32 = 0.26;
-const FULL: f32 = 0.44;
+/// Keep the mask above the shadow and below the body's 8-bit alpha, even at zero tint.
+fn mask(body: f32, liquid: bool) -> (f32, f32) {
+    if liquid {
+        let full = ((body * 255.0).round() * 0.85 / 255.0).clamp(1.0 / 255.0, 0.15);
+        (full * (2.0 / 3.0), full)
+    } else {
+        (0.26, 0.44)
+    }
+}
+/// A white or black overlay whose opacity depends on the brightness behind the glass.
+fn overlay(look: Look) -> Option<(f32, f32, f32)> {
+    match look {
+        Look::Liquid(Contrast::Light) => Some((1.0, 0.49, -0.72)),
+        Look::Liquid(Contrast::Dark) => Some((0.0, -0.08, 0.85)),
+        _ => None,
+    }
+}
+const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
 /// How much body there is on the clearest glass that can be chosen, and on the most frosted.
 pub const CLEAREST: f32 = 0.46;
 pub const FROSTED: f32 = 0.86;
@@ -188,7 +256,7 @@ fn node(effect: GUID, numbers: Vec<Number>, from: Vec<IGraphicsEffectSource>) ->
     named(&HSTRING::new(), effect, numbers, from)
 }
 /// The numbers of the gamma curve that are ever changed, where they stand in its list.
-const CURVE: [(&str, u32); 9] = [
+const CURVE: [(&str, u32); 11] = [
     ("RedAmplitude", 0),
     ("RedExponent", 1),
     ("RedOffset", 2),
@@ -198,6 +266,8 @@ const CURVE: [(&str, u32); 9] = [
     ("BlueAmplitude", 8),
     ("BlueExponent", 9),
     ("BlueOffset", 10),
+    ("AlphaAmplitude", 12),
+    ("AlphaOffset", 14),
 ];
 
 impl IGraphicsEffectSource_Impl for Node_Impl {}
@@ -332,12 +402,13 @@ pub struct Backing {
     music: Option<Canvas>,
     unmade: Option<(HWND, IDXGISwapChain1)>,
     pub arcs: Option<Arcs>,
-    _compositor: Compositor,
+    compositor: Compositor,
     _target: DesktopWindowTarget,
     sprite: SpriteVisual,
     picture: CompositionSurfaceBrush,
     /// Made ahead: Windows may take from 2 ms to more than a second for it. `None` if it cannot.
     glass: Option<CompositionEffectBrush>,
+    liquid: [OnceCell<Option<CompositionEffectBrush>>; 3],
     look: Cell<Look>,
 }
 
@@ -367,8 +438,8 @@ impl Backing {
             let arcs = Arcs::new(&compositor).and_then(|a| root.Children()?.InsertAtTop(&a.all).map(|_| a)).ok();
             let unmade = Some((window, swap.clone()));
             target.SetRoot(&root)?;
-            let glass = make(&compositor, &picture).ok();
-            Ok(Backing { music: None, unmade, arcs, _compositor: compositor, _target: target, sprite, picture, glass, look: Cell::new(Look::Solid) })
+            let glass = make(&compositor, &picture, Look::Glass).ok();
+            Ok(Backing { music: None, unmade, arcs, compositor, _target: target, sprite, picture, glass, liquid: Default::default(), look: Cell::new(Look::Solid) })
         }
     }
 
@@ -390,16 +461,22 @@ impl Backing {
     pub fn look(&self) -> Look {
         self.look.get()
     }
+    fn brush(&self, look: Look) -> Result<&CompositionEffectBrush> {
+        let brush = match look {
+            Look::Liquid(contrast) => self.liquid[contrast as usize].get_or_init(|| make(&self.compositor, &self.picture, look).ok()),
+            _ => &self.glass,
+        };
+        brush.as_ref().ok_or_else(|| E_NOTIMPL.into())
+    }
     /// Never flashes if the picture is opaque at that moment: put the glass under it first and thin the body
     /// after that; on the way back thicken the body, and take the glass away once such a picture is out.
     pub fn set(&self, look: Look) -> Result<()> {
         if look == self.look.get() {
             return Ok(());
         }
-        match (look, &self.glass) {
-            (Look::Solid, _) => self.sprite.SetBrush(&self.picture)?,
-            (Look::Glass, Some(b)) => self.sprite.SetBrush(b)?,
-            (Look::Glass, None) => return Err(E_NOTIMPL.into()),
+        match look {
+            Look::Solid => self.sprite.SetBrush(&self.picture)?,
+            _ => self.sprite.SetBrush(self.brush(look)?)?,
         }
         self.look.set(look);
         Ok(())
@@ -407,47 +484,75 @@ impl Backing {
     /// `dark`: 1 for dark, 0 for light, and anything between on the way from one to the other. The glass takes a
     /// little of the colour of the accent, or it would be plain grey in front of a white page.
     pub fn tone(&self, p: &Pane, dark: f32, accent: Colour) -> Result<()> {
-        if let Some(b) = &self.glass {
-            let set = b.Properties()?;
-            let (r, f) = tones(p, accent, dark);
-            for (n, v) in PROPS.iter().zip([r, [p.bend; 3], f].concat()) {
-                set.InsertScalar(&HSTRING::from(*n), v)?;
-            }
+        let set = self.brush(p.look)?.Properties()?;
+        if p.is_liquid() {
+            let (bare, full) = mask(p.body, true);
+            let k = 1.0 / (full - bare);
+            set.InsertScalar(h!("shape.AlphaAmplitude"), k)?;
+            set.InsertScalar(h!("shape.AlphaOffset"), -bare * k)?;
+            return self.set(p.look);
         }
-        Ok(())
+        let (r, f) = tones(p, accent, dark);
+        for (n, v) in PROPS.iter().zip([r, [p.bend; 3], f].concat()) {
+            set.InsertScalar(&HSTRING::from(*n), v)?;
+        }
+        self.set(p.look)
     }
 }
 
 /// The range and the floor of the three colours, with a little of the accent in them.
-fn tones(p: &Pane, accent: Colour, dark: f32) -> ([f32; 3], [f32; 3]) {
+pub(crate) fn tones(p: &Pane, accent: Colour, dark: f32) -> ([f32; 3], [f32; 3]) {
+    if p.is_liquid() {
+        return ([1.0; 3], [0.0; 3]);
+    }
     // As bright as without the tint.
-    let bright = (0.2126 * accent.r + 0.7152 * accent.g + 0.0722 * accent.b).max(0.05);
+    let bright = (LUMA[0] * accent.r + LUMA[1] * accent.g + LUMA[2] * accent.b).max(0.05);
     let t = [accent.r, accent.g, accent.b].map(|c| 1.0 + (c / bright - 1.0) * TINT);
     // In light glass the floor carries most of the light, so that is what is tinted there.
     (t.map(|t| p.range * (1.0 + (t - 1.0) * dark)), t.map(|t| p.floor * (1.0 + (t - 1.0) * (1.0 - dark))))
 }
 
+#[cfg(any(test, feature = "tour"))]
+pub(crate) fn backdrop([r, g, b]: [f32; 3], look: Look) -> [f32; 3] {
+    let grey = LUMA[0] * r + LUMA[1] * g + LUMA[2] * b;
+    let (ink, base, slope) = overlay(look).unwrap_or_default();
+    let alpha = (base + slope * grey).clamp(0.0, 1.0);
+    [r, g, b].map(|v| (grey + (v - grey) * saturation(look)).clamp(0.0, 1.0) * (1.0 - alpha) + ink * alpha)
+}
+
 /// The picture over (what is behind, livelier and toned down, where the picture has a body).
-fn make(compositor: &Compositor, picture: &CompositionSurfaceBrush) -> Result<CompositionEffectBrush> {
+fn make(compositor: &Compositor, picture: &CompositionSurfaceBrush, look: Look) -> Result<CompositionEffectBrush> {
     let from = |n: &HSTRING| CompositionEffectSourceParameter::Create(n)?.cast::<IGraphicsEffectSource>();
-    let lively = node(CLSID_D2D1Saturation, vec![Number::F32(LIVELY)], vec![from(h!("behind"))?]);
+    let matrix =
+        |values, input| node(CLSID_D2D1ColorMatrix, vec![Number::Floats(values), Number::U32(D2D1_COLORMATRIX_ALPHA_MODE_PREMULTIPLIED.0 as u32), Number::Bool(true)], vec![input]);
+    let over = |back, front| node(CLSID_D2D1Composite, vec![Number::U32(D2D1_COMPOSITE_MODE_SOURCE_OVER.0 as u32)], vec![back, front]);
+    let mut lively = node(CLSID_D2D1Saturation, vec![Number::F32(saturation(look))], vec![from(h!("behind"))?])?.cast::<IGraphicsEffectSource>()?;
+    if let Some((ink, base, slope)) = overlay(look) {
+        let row = |a: f32| [ink * a, ink * a, ink * a, a];
+        let [r, g, b] = LUMA.map(|v| row(slope * v));
+        let contrast = matrix([r, g, b, [0.0; 4], row(base)].concat(), from(h!("behind"))?)?;
+        lively = over(lively, contrast.cast()?)?.cast()?;
+    }
+    let liquid = matches!(look, Look::Liquid(_));
     let mut curve = vec![];
     for _ in 0..3 {
-        curve.extend([Number::F32(DARK.range), Number::F32(DARK.bend), Number::F32(DARK.floor), Number::Bool(false)]);
+        curve.extend([Number::F32(DARK.range), Number::F32(DARK.bend), Number::F32(DARK.floor), Number::Bool(liquid)]);
     }
-    curve.extend([Number::F32(1.0), Number::F32(1.0), Number::F32(0.0), Number::Bool(true), Number::Bool(true)]);
-    let toned = named(h!("tone"), CLSID_D2D1GammaTransfer, curve, vec![lively?.cast()?]);
-    let k = 1.0 / (FULL - BARE);
-    let mut only_alpha = vec![0.0; 20];
-    (only_alpha[15], only_alpha[19]) = (k, -BARE * k);
-    let shape = node(
-        CLSID_D2D1ColorMatrix,
-        vec![Number::Floats(only_alpha), Number::U32(D2D1_COLORMATRIX_ALPHA_MODE_PREMULTIPLIED.0 as u32), Number::Bool(true)],
-        vec![from(h!("picture"))?],
-    );
-    let cut = node(CLSID_D2D1AlphaMask, vec![], vec![toned?.cast()?, shape?.cast()?]);
-    let all: IGraphicsEffect = node(CLSID_D2D1Composite, vec![Number::U32(D2D1_COMPOSITE_MODE_SOURCE_OVER.0 as u32)], vec![cut?.cast()?, from(h!("picture"))?])?;
-    let names: windows_collections::IIterable<HSTRING> = PROPS.iter().map(|n| HSTRING::from(*n)).collect::<Vec<_>>().into();
+    curve.extend([Number::F32(1.0), Number::F32(1.0), Number::F32(0.0), Number::Bool(!liquid), Number::Bool(true)]);
+    let (shape, props) = if liquid {
+        let shape = named(h!("shape"), CLSID_D2D1GammaTransfer, curve, vec![from(h!("picture"))?])?;
+        (shape, &["shape.AlphaAmplitude", "shape.AlphaOffset"][..])
+    } else {
+        lively = named(h!("tone"), CLSID_D2D1GammaTransfer, curve, vec![lively])?.cast()?;
+        let (bare, full) = mask(0.0, false);
+        let k = 1.0 / (full - bare);
+        let mut only_alpha = vec![0.0; 20];
+        (only_alpha[15], only_alpha[19]) = (k, -bare * k);
+        (matrix(only_alpha, from(h!("picture"))?)?, &PROPS[..])
+    };
+    let cut = node(CLSID_D2D1AlphaMask, vec![], vec![lively, shape.cast()?]);
+    let all = over(cut?.cast()?, from(h!("picture"))?)?;
+    let names: windows_collections::IIterable<HSTRING> = props.iter().map(|n| HSTRING::from(*n)).collect::<Vec<_>>().into();
     let brush = compositor.CreateEffectFactoryWithProperties(&all, &names)?.CreateBrush()?;
     brush.SetSourceParameter(h!("behind"), &compositor.CreateHostBackdropBrush()?)?;
     brush.SetSourceParameter(h!("picture"), picture)?;
@@ -479,10 +584,11 @@ pub struct Frame {
     /// by four: what stuck out past the screen would count as frame, and throw a shadow along that edge.
     fit: (f32, f32),
     blur: ID2D1Effect,
-    /// The blurred opening in white, for the light that enters the glass at its edge.
+    /// The blurred opening gives the light or the shade just inside the rim.
     light: ID2D1Bitmap1,
     invert: ID2D1Effect,
     glow: ID2D1BitmapBrush1,
+    glint: Option<ID2D1RadialGradientBrush>,
     ink: ID2D1SolidColorBrush,
     /// The shape drawn last, and the body made of it. Kept while the shape stands still, as it does while music
     /// plays or a slider is pulled.
@@ -507,6 +613,9 @@ const REACH: f32 = 32.0;
 /// The shadow and the light in it are so soft that a quarter of the size shows all there is of them, for a quarter of the
 /// memory and of the blurring.
 const PART: f32 = 0.25;
+/// The width of the bevel and the reach of the reflection under the pointer, in screen units.
+const BEVEL: f32 = 3.0;
+pub const GLINT: f32 = 96.0;
 
 impl Frame {
     /// `w` and `h` are pixels.
@@ -530,11 +639,6 @@ impl Frame {
             blur.SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &D2D1_BORDER_MODE_HARD.0.to_le_bytes())?;
             let invert = dc.CreateEffect(&CLSID_D2D1ColorMatrix)?;
             invert.SetInput(0, &shadow, true);
-            // White, where there is no shadow. Premultiplied, so all four are the same.
-            let mut m = [0f32; 20];
-            m[12..16].fill(-1.0);
-            m[16..20].fill(1.0);
-            invert.SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, &m.map(f32::to_le_bytes).concat())?;
             invert.SetValue(D2D1_COLORMATRIX_PROP_ALPHA_MODE.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &D2D1_COLORMATRIX_ALPHA_MODE_PREMULTIPLIED.0.to_le_bytes())?;
             let fit = (size.width as f32 * scale / w as f32, size.height as f32 * scale / h as f32);
             let stretch = Matrix3x2 { M11: 1.0 / fit.0, M12: 0.0, M21: 0.0, M22: 1.0 / fit.1, M31: 0.0, M32: 0.0 };
@@ -550,19 +654,44 @@ impl Frame {
             let ink = dc.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
             let edge = Edge::new(dc)?;
             let size = (w as f32 / scale, h as f32 / scale);
-            Ok(Frame { size, scale, small, shadow, fit, blur, light, invert, glow, ink, last: vec![], body: None, lit: false, edge, own: None, own_edge: None })
+            Ok(Frame { size, scale, small, shadow, fit, blur, light, invert, glow, glint: None, ink, last: vec![], body: None, lit: false, edge, own: None, own_edge: None })
         }
+    }
+    fn bevel(&mut self, dc: &ID2D1DeviceContext, liquid: bool) -> Result<()> {
+        // Invert the shadow's alpha. A dark band under the bright rim gives the lens depth without whitening the centre.
+        let mut m = [0f32; 20];
+        let first = if liquid { 3 } else { 0 };
+        m[12 + first..16].fill(-1.0);
+        m[16 + first..20].fill(1.0);
+        unsafe {
+            self.invert.SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, &m.map(f32::to_le_bytes).concat())?;
+            self.glint = if liquid {
+                let stop = |position, a| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a } };
+                let stops =
+                    dc.cast::<ID2D1RenderTarget>()?.CreateGradientStopCollection(&[stop(0.0, 0.85), stop(0.35, 0.38), stop(1.0, 0.0)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+                Some(dc.CreateRadialGradientBrush(&D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { radiusX: GLINT, radiusY: GLINT, ..Default::default() }, None, &stops)?)
+            } else {
+                None
+            };
+        }
+        Ok(())
     }
     /// Make what a picture of this shape needs. Before anything is clipped, as it draws elsewhere on the way. `glass` is 0 for an
     /// opaque body and 1 for one on glass. `own`: where the closed line begins that has a strength of its own, and how strong.
-    pub fn ready(&mut self, dc: &ID2D1DeviceContext, opening: &[Bend], own: Option<(usize, f32)>, glass: f32) -> Result<()> {
+    pub fn ready(&mut self, dc: &ID2D1DeviceContext, opening: &[Bend], own: Option<(usize, f32)>, glass: f32, liquid: bool) -> Result<()> {
         unsafe {
             let dc1: ID2D1DeviceContext1 = dc.cast()?;
-            if self.body.is_none() || self.last != opening || self.own.as_ref().map(|o| (o.from, o.strength)) != own {
+            let liquid = liquid && glass > 0.0;
+            let changed = self.body.is_none() || self.glint.is_some() != liquid;
+            if changed {
+                self.bevel(dc, liquid)?;
+            }
+            if changed || self.last != opening || self.own.as_ref().map(|o| (o.from, o.strength)) != own {
                 let flat = 0.1 / self.scale;
+                let width = if liquid { BEVEL } else { 1.0 / self.scale };
                 let main = &opening[..own.map_or(opening.len(), |o| o.0.min(opening.len()))];
                 self.body = Some(dc1.CreateFilledGeometryRealization(&self.around(dc, main)?, flat)?);
-                self.edge.trace(dc, main, 1.0 / self.scale)?;
+                self.edge.trace(dc, main, width)?;
                 self.own = None;
                 if let Some((from, strength)) = own.filter(|o| o.0 < opening.len()) {
                     let piece = &opening[from..];
@@ -572,7 +701,7 @@ impl Frame {
                         self.own_edge = Some(Edge::new(dc)?);
                     }
                     if let Some(e) = &mut self.own_edge {
-                        e.trace(dc, piece, 1.0 / self.scale)?;
+                        e.trace(dc, piece, width)?;
                     }
                 }
                 self.last = opening.to_vec();
@@ -590,16 +719,19 @@ impl Frame {
         Ok(())
     }
     /// The frame of the shape made ready, into the box `at` that is clipped to and empty. It has to be the first thing there.
-    pub fn draw(&self, dc: &ID2D1DeviceContext, at: Rect, body: Colour, pane: &Pane, glass: f32) -> Result<()> {
-        let back = D2D1_COLOR_F { r: body.r, g: body.g, b: body.b, a: 1.0 + (pane.body - 1.0) * glass };
-        // Away from the edge there is one colour, or nothing.
+    pub fn draw(&self, dc: &ID2D1DeviceContext, at: Rect, body: Colour, pane: &Pane, glass: f32, mouse: Option<(f32, f32)>) -> Result<()> {
+        let back = pane.fill(body, glass);
         if self.clear_of(at) {
-            if !holds(&self.last, at.middle()) {
-                let own = self.own.as_ref().filter(|o| winds(&self.last[o.from..], at.middle()) != 0);
+            if holds(&self.last, at.middle()) {
+                return Ok(());
+            }
+            // A translucent dock leaves some of the inverted shadow even far inside it.
+            let own = self.own.as_ref().filter(|o| winds(&self.last[o.from..], at.middle()) != 0);
+            if own.is_none() || glass == 0.0 {
                 let back = own.map_or(back, |o| D2D1_COLOR_F { a: back.a * o.strength, ..back });
                 unsafe { dc.Clear(Some(&back)) };
+                return Ok(());
             }
-            return Ok(());
         }
         unsafe {
             let dc1: ID2D1DeviceContext1 = dc.cast()?;
@@ -616,14 +748,19 @@ impl Frame {
                 dc1.DrawGeometryRealization(&o.body, &self.ink);
             }
             if lit {
-                dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
-                self.glow.SetOpacity(pane.glow * 2.0 * glass);
-                dc1.DrawGeometryRealization(shape, &self.glow);
-                self.edge.draw(dc, at.inset(-2.0, -2.0), pane.rim * glass, 1.0 / self.scale)?;
+                let glint = self.glint.as_ref().zip(mouse).map(|(brush, point)| {
+                    brush.SetCenter(pt(point));
+                    brush
+                });
+                let light = |shape: &ID2D1GeometryRealization, edge: &Edge, k: f32| {
+                    self.band(dc, pane, k);
+                    dc1.DrawGeometryRealization(shape, &self.glow);
+                    dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
+                    edge.draw(dc, at.inset(-BEVEL, -BEVEL), pane.rim * k, 1.0 / self.scale, pane.is_liquid(), glint);
+                };
+                light(shape, &self.edge, glass);
                 if let (Some(o), Some(e)) = (&self.own, &self.own_edge) {
-                    self.glow.SetOpacity(pane.glow * 2.0 * glass * o.strength);
-                    dc1.DrawGeometryRealization(&o.body, &self.glow);
-                    e.draw(dc, at.inset(-2.0, -2.0), pane.rim * glass * o.strength, 1.0 / self.scale)?;
+                    light(&o.body, e, glass * o.strength);
                 }
             }
             dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
@@ -642,13 +779,18 @@ impl Frame {
             })
         })
     }
+    fn band(&self, dc: &ID2D1DeviceContext, pane: &Pane, glass: f32) {
+        unsafe {
+            dc.SetPrimitiveBlend(if pane.is_liquid() { D2D1_PRIMITIVE_BLEND_SOURCE_OVER } else { D2D1_PRIMITIVE_BLEND_ADD });
+            self.glow.SetOpacity(pane.glow * 2.0 * glass);
+        }
+    }
     /// The inside of the body, for a box that touches no edge of it: one colour, and the light that comes in from the edge.
     pub fn inside(&self, dc: &ID2D1DeviceContext, at: Rect, body: Colour, pane: &Pane, glass: f32) {
         unsafe {
-            dc.Clear(Some(&D2D1_COLOR_F { r: body.r, g: body.g, b: body.b, a: 1.0 + (pane.body - 1.0) * glass }));
+            dc.Clear(Some(&pane.fill(body, glass)));
             if glass > 0.0 {
-                dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
-                self.glow.SetOpacity(pane.glow * 2.0 * glass);
+                self.band(dc, pane, glass);
                 dc.FillRectangle(&D2D_RECT_F { left: at.x - 1.0, top: at.y - 1.0, right: at.right() + 1.0, bottom: at.bottom() + 1.0 }, &self.glow);
                 dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
             }
@@ -847,17 +989,29 @@ impl Edge {
         Ok(())
     }
     /// Meant to be added to what is there: that way the pieces meet without a gap. Only what reaches into `at`.
-    fn draw(&self, dc: &ID2D1DeviceContext, at: Rect, strength: f32, width: f32) -> Result<()> {
+    fn draw(&self, dc: &ID2D1DeviceContext, at: Rect, strength: f32, width: f32, liquid: bool, glint: Option<&ID2D1RadialGradientBrush>) {
         unsafe {
-            self.around.SetOpacity(strength);
+            if let Some(brush) = glint {
+                brush.SetOpacity(strength);
+            }
             for (_, p) in self.pieces.iter().filter(|(q, _)| q.2 >= at.x && q.0 <= at.right() && q.3 >= at.y && q.1 <= at.bottom()) {
-                match p {
-                    Piece::Straight(a, b, l) => dc.DrawLine(pt(*a), pt(*b), self.lit(l), width, None),
-                    Piece::Round(g, l) => dc.DrawGeometry(g, self.lit(l), width, None),
+                let line = |brush: &ID2D1Brush, w| match p {
+                    Piece::Straight(a, b, _) => dc.DrawLine(pt(*a), pt(*b), brush, w, None),
+                    Piece::Round(g, _) => dc.DrawGeometry(g, brush, w, None),
+                };
+                let (Piece::Straight(_, _, l) | Piece::Round(_, l)) = p;
+                let sun = self.lit(l);
+                if liquid {
+                    sun.SetOpacity(strength * 0.24);
+                    line(sun, BEVEL);
+                }
+                sun.SetOpacity(strength);
+                line(sun, width);
+                if let Some(brush) = glint {
+                    line(brush, BEVEL);
                 }
             }
         }
-        Ok(())
     }
 }
 /// Where a gradient that holds every direction once around has to begin and end, so that `from` gets what it holds for
@@ -882,10 +1036,12 @@ fn way(a: (f32, f32), b: (f32, f32)) -> Option<(f32, f32)> {
 /// The same line, further inside the glass by `d`.
 fn inset(opening: &[Bend], d: f32) -> Vec<Bend> {
     let by = |p: (f32, f32), n: Option<(f32, f32)>| n.map_or(p, |n| (p.0 - n.0 * d, p.1 - n.1 * d));
-    opening
-        .iter()
-        .map(|b| {
-            let (n, m) = (way(b.from, b.c1), way(b.c2, b.to));
+    figures(opening)
+        .flat_map(|line| line.iter().enumerate().map(move |b| (line, b)))
+        .map(|(line, (i, b))| {
+            // A square corner has no tangents of its own. Keep each stroke on the glass side of its straight edge.
+            let n = way(b.from, b.c1).or_else(|| way(line[(i + line.len() - 1) % line.len()].to, b.from));
+            let m = way(b.c2, b.to).or_else(|| way(b.to, line[(i + 1) % line.len()].from));
             Bend { from: by(b.from, n), c1: by(b.c1, n), c2: by(b.c2, m), to: by(b.to, m), new: b.new }
         })
         .collect()
@@ -898,8 +1054,8 @@ fn pt(p: (f32, f32)) -> Vector2 {
 mod tests {
     use super::*;
 
-    /// The frame as it is painted on a screen of `w` by `h` pixels with this opening, solid; says how much is painted at a point.
-    fn painted(w: u32, h: u32, opening: Rect) -> impl Fn(u32, u32) -> u8 {
+    /// How much is painted at a point, on a solid frame or liquid glass.
+    fn painted(w: u32, h: u32, opening: Rect, pane: Pane, mouse: Option<(f32, f32)>) -> impl Fn(u32, u32) -> u8 {
         use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
         use windows::Win32::Graphics::Direct3D11::{D3D11CreateDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION};
         use windows::Win32::Graphics::Dxgi::IDXGIDevice;
@@ -925,8 +1081,9 @@ mod tests {
             dc.SetTarget(&target);
             dc.BeginDraw();
             dc.Clear(None);
-            frame.ready(&dc, &ring, None, 0.0)?;
-            frame.draw(&dc, Rect { x: 0.0, y: 0.0, w: w as f32, h: h as f32 }, Colour { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, &Pane::at(1.0), 0.0)?;
+            let glass = if pane.is_liquid() { 1.0 } else { 0.0 };
+            frame.ready(&dc, &ring, None, glass, pane.is_liquid())?;
+            frame.draw(&dc, Rect { x: 0.0, y: 0.0, w: w as f32, h: h as f32 }, Colour::BLACK, &pane, glass, mouse)?;
             dc.EndDraw(None, None)?;
             back.CopyFromBitmap(None, &target, None)?;
             let m = back.Map(D2D1_MAP_OPTIONS_READ)?;
@@ -938,14 +1095,25 @@ mod tests {
         move |x, y| pixels[(y * w + x) as usize]
     }
     #[test]
+    fn the_reflection_follows_the_pointer_only_along_the_rim() {
+        let draw = |mouse| painted(360, 180, Rect { x: 48.0, y: 48.0, w: 264.0, h: 84.0 }, Pane::liquid(0.0, &Prefs::default()), mouse);
+        let still = draw(None);
+        let lit = draw(Some((90.0, 46.0)));
+        assert!(lit(90, 47).saturating_sub(still(90, 47)) > 30);
+        assert_eq!(lit(90, 48), still(90, 48));
+        assert_eq!(lit(260, 47), still(260, 47));
+        assert_eq!(lit(90, 20), still(90, 20));
+        assert_eq!(lit(90, 60), still(90, 60));
+    }
+    #[test]
     fn a_screen_of_any_size_gets_its_shadow_where_the_frame_is() {
         // Neither side divides by four, as on screens of 1366 or 1050 pixels. Beside a maximised window the opening reaches the
         // edge of the screen, and nothing may throw a shadow there.
-        let at = painted(202, 102, Rect { x: 20.0, y: 20.0, w: 182.0, h: 82.0 });
+        let at = painted(202, 102, Rect { x: 20.0, y: 20.0, w: 182.0, h: 82.0 }, Pane::at(1.0), None);
         assert!(at(20, 60) > 20 && at(100, 20) > 20, "the frame has a shadow: {} {}", at(20, 60), at(100, 20));
         assert_eq!((at(201, 60), at(100, 101)), (0, 0), "the right and the lower edge");
         // With the frame all around, what is as far from the one side as from the other looks the same.
-        let at = painted(202, 102, Rect { x: 20.0, y: 20.0, w: 160.0, h: 60.0 });
+        let at = painted(202, 102, Rect { x: 20.0, y: 20.0, w: 160.0, h: 60.0 }, Pane::at(1.0), None);
         for d in 0..16 {
             let (l, r, t, b) = (at(20 + d, 50), at(179 - d, 50), at(100, 20 + d), at(100, 79 - d));
             assert!(l.abs_diff(r) <= 6 && t.abs_diff(b) <= 6, "{d}: {l} {r}, {t} {b}");
@@ -953,11 +1121,62 @@ mod tests {
     }
     #[test]
     fn even_the_clearest_body_has_all_of_the_glass() {
-        for (bare, full) in [(BARE, FULL)] {
-            for body in [CLEAREST, DARK.body, LIGHT.body, FROSTED] {
-                assert!(bare < full && body > full, "{body}");
+        for dark in [0.0, 1.0] {
+            for p in [Pane::of(dark, 1.0), Pane::liquid(dark, &Prefs { clear: 1.0, ..Prefs::default() })] {
+                let (bare, full) = mask(p.body, p.is_liquid());
+                assert!(p.shade < bare && bare < full && p.body > full, "{p:?}");
             }
         }
+    }
+    #[test]
+    fn both_tints_keep_the_blur_separate_from_the_shadow() {
+        let mut prefs = Prefs { clear: 1.0, ..Prefs::default() };
+        for i in 0..=100 {
+            prefs.light_tint = i as f32 / 100.0;
+            prefs.dark_tint = 1.0 - prefs.light_tint;
+            for (dark, tint) in [(0.0, prefs.light_tint), (1.0, prefs.dark_tint)] {
+                let p = Pane::liquid(dark, &prefs);
+                assert!((p.body - tint).abs() < 0.0001);
+                let (bare, full) = mask(p.body, true);
+                let fill = p.fill(Colour::WHITE, 1.0);
+                assert!((fill.a * 255.0).round() / 255.0 >= full);
+                assert!((p.shade * 4.0 / 3.0 * 255.0).round() / 255.0 < bare);
+                if tint == 0.0 {
+                    assert_eq!([fill.r, fill.g, fill.b], [0.0; 3]);
+                }
+            }
+        }
+    }
+    #[test]
+    fn contrast_follows_the_theme_and_can_be_turned_off() {
+        let mut prefs = Prefs::default();
+        let dark = Pane::liquid(1.0, &prefs).look;
+        assert_eq!(backdrop([0.08; 3], dark), [0.08; 3]);
+        assert!(backdrop([1.0; 3], dark)[0] < 0.45);
+        prefs.auto_contrast = false;
+        for mode in [0.0, 1.0] {
+            let look = Pane::liquid(mode, &prefs).look;
+            for grey in [0.0, 0.5, 1.0] {
+                assert_eq!(backdrop([grey; 3], look), [grey; 3]);
+            }
+        }
+    }
+    #[test]
+    fn liquid_transparency_changes_the_whole_range_without_whitening_bright_colours() {
+        let mut previous = 1.0;
+        for i in 0..=20 {
+            let p = Pane::liquid(0.0, &Prefs { clear: i as f32 / 20.0, ..Prefs::default() });
+            if i == 0 {
+                assert_eq!(p.body, 1.0);
+            } else {
+                assert!(previous - p.body > 0.04);
+            }
+            previous = p.body;
+        }
+        assert!(previous < 0.2);
+        let bright = [0.2, 0.9, 0.8];
+        assert_eq!(backdrop(bright, Look::Liquid(Contrast::Light)), backdrop(bright, Look::Glass));
+        assert!(backdrop([0.0; 3], Look::Liquid(Contrast::Light))[0] > 0.4);
     }
     #[test]
     fn both_ends_of_a_piece_get_the_light_of_their_own_direction() {
@@ -986,7 +1205,7 @@ mod tests {
     }
 }
 
-/// For the pictures of the tour, which no screen shows: a wallpaper as Windows blurs it behind a window, with its colours given back.
+/// For the pictures of the tour, a wallpaper as Windows blurs it behind a window.
 #[cfg(feature = "tour")]
 pub fn behind(of: &crate::os::picture::Picture) -> crate::os::picture::Picture {
     // Three times the mean of a stretch is as good as a bell curve.
@@ -1011,29 +1230,23 @@ pub fn behind(of: &crate::os::picture::Picture) -> crate::os::picture::Picture {
             }
         }
     }
-    let bgra = now
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|p| {
-            let grey = 0.072 * p[0] + 0.715 * p[1] + 0.213 * p[2];
-            let [b, g, r] = [p[0], p[1], p[2]].map(|c| (grey + (c - grey) * LIVELY).clamp(0.0, 255.0) as u8);
-            [b, g, r, 255]
-        })
-        .collect();
+    let bgra = now.into_iter().map(|v| v.round() as u8).collect();
     crate::os::picture::Picture { w: of.w, h: of.h, bgra }
 }
 /// And that toned and laid under the picture `top` wherever it has a body, as `make` has Windows do it.
 #[cfg(feature = "tour")]
 pub fn through(out: &mut crate::os::picture::Picture, soft: &crate::os::picture::Picture, top: &crate::os::picture::Picture, p: &Pane, accent: Colour, dark: f32, glass: f32) {
     let (range, floor) = tones(p, accent, dark);
+    let (bare, full) = mask(p.body, p.is_liquid());
     let curve = [2, 1, 0].map(|c| std::array::from_fn::<f32, 256, _>(|v| (range[c] * (v as f32 / 255.0).powf(p.bend) + floor[c]).clamp(0.0, 1.0) * 255.0));
     let all = out.bgra.as_chunks_mut::<4>().0.iter_mut().zip(soft.bgra.as_chunks::<4>().0).zip(top.bgra.as_chunks::<4>().0);
     for ((o, s), t) in all {
-        let seen = ((f32::from(t[3]) / 255.0 - BARE) / (FULL - BARE)).clamp(0.0, 1.0) * glass;
+        let seen = ((f32::from(t[3]) / 255.0 - bare) / (full - bare)).clamp(0.0, 1.0) * glass;
         if seen > 0.0 {
+            let rgb = backdrop([s[2], s[1], s[0]].map(|v| f32::from(v) / 255.0), p.look);
             for c in 0..3 {
-                o[c] = (f32::from(o[c]) * (1.0 - seen) + curve[c][s[c] as usize] * seen) as u8;
+                let at = (rgb[2 - c] * 255.0).round() as usize;
+                o[c] = (f32::from(o[c]) * (1.0 - seen) + curve[c][at] * seen) as u8;
             }
         }
     }

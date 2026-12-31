@@ -168,7 +168,7 @@ impl Shell {
         // Around the overview the frame and what is in it are one surface, without a shadow between them.
         let open = self.over.as_ref().map_or(0.0, |o| o.openness(self.g.w) * o.alpha);
         let pane = Pane { shade: pane.shade * smooth(self.bar_in.x) * (1.0 - open), ..pane };
-        self.g.liquid(edge, own, self.theme.body, &pane, self.glass.x);
+        self.g.liquid(edge, own, self.theme.body, &pane, self.glass.x, self.mouse);
         if let Some(mut ring) = ring {
             if let Some(first) = ring.first_mut() {
                 first.new = false;

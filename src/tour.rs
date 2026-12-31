@@ -2849,7 +2849,34 @@ impl Tour {
             Check("and made clearer", |s| pull(s, Id::Slide(Opt::Clear), 1.0) && s.pane().body < 0.47),
             Wait(900),
             Shot("75-clear-glass"),
+            Check("liquid glass can be chosen", |s| {
+                let available = s.g.back.look() == crate::glass::Look::Glass;
+                set(s, Opt::Material, 2) && s.prefs.material == Material::LiquidGlass && (!available || s.g.back.look() == s.pane().look)
+            }),
+            Wait(600),
+            Check("the liquid controls fit", roomy),
+            Check("dark tint changes only dark glass", |s| {
+                pull(s, Id::Slide(Opt::DarkTint), 0.25) && (s.pane().body - 0.25).abs() < 0.01 && s.prefs.light_tint == crate::prefs::LIGHT_TINT
+            }),
+            Check("light tint can be removed independently", |s| pull(s, Id::Slide(Opt::LightTint), 0.0) && (s.pane().body - 0.25).abs() < 0.01),
+            Check("automatic contrast can be disabled", |s| set(s, Opt::AutoContrast, 0) && !s.prefs.auto_contrast && (s.glass.x == 0.0 || s.g.back.look() == s.pane().look)),
+            Wait(300),
+            Check("automatic contrast can be restored", |s| set(s, Opt::AutoContrast, 0) && s.prefs.auto_contrast && (s.glass.x == 0.0 || s.g.back.look() == s.pane().look)),
+            Check("liquid glass can be tinted", |s| pull(s, Id::Slide(Opt::Clear), 0.5) && s.pane().body > 0.5),
+            Wait(600),
+            Shot("75-liquid-dark"),
+            Now(|s| lit(s, false)),
+            Wait(800),
+            Shot("75-liquid-light"),
+            Check("liquid transparency can be turned off", |s| pull(s, Id::Slide(Opt::Clear), 0.0) && s.pane().body == 1.0),
+            Wait(400),
+            Check("full transparency shows the backdrop", |s| {
+                pull(s, Id::Slide(Opt::Clear), 1.0) && s.pane().body == 0.0 && (s.glass.x == 0.0 || s.g.back.look() == s.pane().look)
+            }),
+            Wait(400),
+            Shot("75-liquid-clear"),
             Now(|s| {
+                lit(s, true);
                 set(s, Opt::Material, 0);
                 lined_up(s);
             }),

@@ -159,6 +159,7 @@ struct Ground {
     body: Colour,
     pane: Pane,
     glass: f32,
+    glint: Option<(f32, f32)>,
 }
 
 /// One cut of the typeface, made for sizes up to `most`, and how high its capitals are for every unit of size.
@@ -548,6 +549,12 @@ impl Gfx {
         if now.opening != was.opening {
             reshaped(&was.opening, &now.opening, self.scale, |a| add(&mut all, a.both(&screen)));
         }
+        if now.glint != was.glint {
+            for (x, y) in now.glint.into_iter().chain(was.glint) {
+                let (x, y) = (x * self.scale, y * self.scale);
+                add(&mut all, Area::over(x, y, x, y, crate::glass::GLINT * self.scale + 2.0).both(&screen));
+            }
+        }
         differ(&self.was, &self.list, |a, b| a.iter().chain(b).for_each(|i| add(&mut all, i.at.both(&screen))));
         self.loose.iter().for_each(|a| add(&mut all, a.both(&screen)));
         all
@@ -584,7 +591,8 @@ impl Gfx {
         let ground = self.ground.take().ok_or_else(Error::empty)?;
         unsafe {
             self.dc.BeginDraw();
-            let painted = self.frame.ready(&self.dc, &ground.opening, ground.own, ground.glass).map(|_| areas.iter().try_for_each(|a| self.paint_in(&ground, *a)));
+            let painted =
+                self.frame.ready(&self.dc, &ground.opening, ground.own, ground.glass, ground.pane.is_liquid()).map(|_| areas.iter().try_for_each(|a| self.paint_in(&ground, *a)));
             let ended = self.dc.EndDraw(None, None);
             painted??;
             ended?;
@@ -610,7 +618,7 @@ impl Gfx {
             self.dc.Clear(None);
             self.dc.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: 0.0, M32: 0.0 });
             let at = Rect { x: px.left / k, y: px.top / k, w: (px.right - px.left) / k, h: (px.bottom - px.top) / k };
-            let drawn = self.frame.draw(&self.dc, at, ground.body, &ground.pane, ground.glass);
+            let drawn = self.frame.draw(&self.dc, at, ground.body, &ground.pane, ground.glass, ground.glint);
             self.replay(a);
             self.dc.SetTransform(&SAME);
             self.dc.PopAxisAlignedClip();
@@ -1005,12 +1013,13 @@ impl Gfx {
     }
     /// The frame: everything but the opening, and its soft shadow on what is inside. On glass its edge catches the light. It lies
     /// under all else, and is said once in every picture.
-    pub fn liquid(&mut self, opening: Vec<Bend>, own: Option<(usize, f32)>, body: Colour, pane: &Pane, glass: f32) {
+    pub fn liquid(&mut self, opening: Vec<Bend>, own: Option<(usize, f32)>, body: Colour, pane: &Pane, glass: f32, mouse: Option<(f32, f32)>) {
         #[cfg(feature = "tour")]
         for b in &opening {
             sane("the outline", &[b.from, b.c1, b.c2, b.to]);
         }
-        self.ground = Some(Ground { opening, own, body, pane: *pane, glass });
+        let glint = mouse.filter(|_| pane.is_liquid() && glass > 0.0);
+        self.ground = Some(Ground { opening, own, body, pane: *pane, glass, glint });
     }
     /// Closed lines, filled as one, or only drawn along.
     pub fn shape(&mut self, bends: Vec<Bend>, c: Colour, along: Option<f32>) {

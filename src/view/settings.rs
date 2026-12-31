@@ -49,7 +49,10 @@ impl Shell {
     /// How long a page of the settings is, the list beside it counted.
     pub fn settings_h(&self, page: Page) -> f32 {
         let body = match page {
-            Page::Look => NAME + 2.0 * LOOK_CARD + 8.0 + 10.0 + BUTTON + SAID + NAME + SHAPE_CARD + NAME + 4.0 * SET + NAME + 6.0 * SET,
+            Page::Look => {
+                let glass = if self.prefs.material == Material::LiquidGlass { 5.0 } else { 2.0 };
+                glass * SET + NAME + 2.0 * LOOK_CARD + 8.0 + 10.0 + BUTTON + SAID + NAME + SHAPE_CARD + NAME + 4.0 * SET + NAME + 4.0 * SET
+            }
             Page::Bar => {
                 // One more where there is a choice of screens.
                 (2.0 + self.many as u8 as f32) * SET
@@ -264,6 +267,13 @@ impl Shell {
 
     fn set_look(&mut self, p: f32, x: f32, mut y: f32, w: f32) -> f32 {
         self.part(p, 1, FROM);
+        y = self.choose(Opt::Material, "Material", Material::WORDS, x, y, w);
+        y = self.pull_line(Opt::Clear, "Transparency", self.prefs.material != Material::Solid, x, y, w);
+        if self.prefs.material == Material::LiquidGlass {
+            y = self.pull_line(Opt::LightTint, "Light tint", true, x, y, w);
+            y = self.pull_line(Opt::DarkTint, "Dark tint", true, x, y, w);
+            y = self.switch_line(Opt::AutoContrast, "Auto contrast", self.prefs.auto_contrast, x, y, w);
+        }
         y = self.group("Looks", "", x, y, w);
         let wide = (w - 8.0 * 2.0) / 3.0;
         for n in 0..prefs::PRESETS.len() {
@@ -291,9 +301,7 @@ impl Shell {
         y = self.switch_line(Opt::Evening, &format!("Night light from {} to {}", hours[0], hours[1]), self.prefs.evening, x, y, w);
 
         self.part(p, 3, FROM);
-        y = self.group("Glass and shape", "", x, y, w);
-        y = self.choose(Opt::Material, "Material", Material::WORDS, x, y, w);
-        y = self.pull_line(Opt::Clear, "Clearness", self.prefs.material == Material::Glass, x, y, w);
+        y = self.group("Frame and motion", "", x, y, w);
         y = self.pull_line(Opt::Round, "Round corners", true, x, y, w);
         y = self.pull_line(Opt::Shadow, "Shadow", true, x, y, w);
         // With floating pieces it is the air around them; a straight bar has none of it.
@@ -318,7 +326,7 @@ impl Shell {
         let face = rect(r.x + 6.0, r.y + 6.0, r.w - 12.0, 40.0);
         if look.bar_shape == BarShape::Frame {
             self.g.fill(face, round, theirs.body);
-            if look.material == Material::Glass {
+            if look.material != Material::Solid {
                 self.g.ring(face.inset(1.0, 1.0), round, 1.5, theirs.text.faint(0.35));
             }
             self.g.fill(rect(face.x + 9.0, face.y + 10.0, face.w - 18.0, 8.0), 4.0, theirs.higher);
